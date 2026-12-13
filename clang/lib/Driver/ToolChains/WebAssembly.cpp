@@ -543,8 +543,12 @@ void WebAssembly::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
   SmallString<128> ResourceDirInclude(D.ResourceDir);
   llvm::sys::path::append(ResourceDirInclude, "include");
 
+  // Only the native Linux/musl ABI needs its libc headers before the
+  // compiler's builtins. WALI keeps the standard WebAssembly search order.
+  const bool MuslHeadersFirst =
+      usesLinuxABI(getTriple()) && getTriple().isMusl();
   if (UseBuiltinIncludes &&
-      (!getTriple().isMusl() || DriverArgs.hasArg(options::OPT_nostdlibinc))) {
+      (!MuslHeadersFirst || DriverArgs.hasArg(options::OPT_nostdlibinc))) {
     addSystemInclude(DriverArgs, CC1Args, ResourceDirInclude);
   }
 
@@ -580,7 +584,7 @@ void WebAssembly::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
   if (usesLinuxABI(getTriple()))
     addSystemInclude(DriverArgs, CC1Args, D.SysRoot + "/usr/include");
 
-  if (UseBuiltinIncludes && getTriple().isMusl())
+  if (UseBuiltinIncludes && MuslHeadersFirst)
     addSystemInclude(DriverArgs, CC1Args, ResourceDirInclude);
 }
 
