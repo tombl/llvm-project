@@ -39,3 +39,10 @@
 // TABLE: wasm-ld
 // TABLE-NOT: --export-table
 // TABLE-SAME: "--import-table"
+
+// RUN: %clang -### --target=wasm32-unknown-linux-musl --sysroot=/foo -fsyntax-only %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=HEADERS %s
+// HEADERS: "-resource-dir" "[[RES:[^"]+]]"
+// HEADERS-SAME: "-internal-isystem" "/foo/include/wasm32-linux-musl"
+// HEADERS-SAME: "-internal-isystem" "/foo/usr/include"
+// HEADERS-SAME: "-internal-isystem" "[[RES]]{{(/|\\)}}include"
