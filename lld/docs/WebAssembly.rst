@@ -116,6 +116,17 @@ WebAssembly-specific options:
 
   Import memory from the environment.
 
+.. option:: --assume-zeroed-memory
+
+  Assume memory, even an imported or shared one, reads as zero where ``.bss``
+  lies whenever the module initializes its data: in a shared memory, when an
+  instance wins the ``__wasm_init_memory`` once-flag; otherwise, at every
+  instantiation. ``.bss`` then needs neither a ``memory.fill`` in
+  ``__wasm_init_memory`` nor, without bulk memory, a data segment of zeros.
+  ``--emit-relocs`` keeps the ``.bss`` segments in the binary, where they are
+  never applied. Incompatible with ``-shared`` and ``-pie``;
+  ``--no-assume-zeroed-memory`` restores the default.
+
 .. option:: --import-undefined
 
    Generate WebAssembly imports for undefined symbols, where possible.  For

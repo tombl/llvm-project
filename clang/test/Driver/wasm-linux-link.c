@@ -4,14 +4,14 @@
 // EXE-SAME: "+atomics"
 // EXE-SAME: "+bulk-memory"
 // EXE: wasm-ld
-// EXE-SAME: crt1.o" "--import-memory" "--shared-memory" "--export-table" "--table-base=3"
+// EXE-SAME: crt1.o" "--import-memory" "--shared-memory" "--assume-zeroed-memory" "--export-table" "--table-base=3"
 // EXE-SAME: "-lc"
 
 // A driver-level partial link must be usable as input to another clang link.
 // RUN: %clangxx -### --target=wasm32-unknown-linux-musl -r -pthread %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=PARTIAL %s
 // PARTIAL: wasm-ld
-// PARTIAL-NOT: {{crt1.o|--import-memory|--shared-memory|--export-table|--table-base}}
+// PARTIAL-NOT: {{crt1.o|--import-memory|--shared-memory|--assume-zeroed-memory|--export-table|--table-base}}
 // PARTIAL-SAME: "-r"
 // PARTIAL-NOT: {{-lc|-lpthread|clang_rt|--shared-memory}}
 
@@ -23,7 +23,7 @@
 // RUN:   | FileCheck --check-prefix=FORWARD %s
 // FORWARD: wasm-ld
 // FORWARD-SAME: crt1.o"
-// FORWARD-NOT: {{--import-memory|--shared-memory|--export-table|--table-base}}
+// FORWARD-NOT: {{--import-memory|--shared-memory|--assume-zeroed-memory|--export-table|--table-base}}
 // FORWARD-SAME: "{{-r|--relocatable}}"
 // FORWARD-SAME: "-lc"
 
@@ -32,7 +32,7 @@
 // RUN: %clang -### --target=wasm32-linux-muslwali %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=OTHER %s
 // OTHER: wasm-ld
-// OTHER-NOT: {{--import-memory|--shared-memory|--export-table|--table-base}}
+// OTHER-NOT: {{--import-memory|--shared-memory|--assume-zeroed-memory|--export-table|--table-base}}
 
 // RUN: %clang -### --target=wasm32-unknown-linux-musl -Wl,--import-table %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=TABLE %s
