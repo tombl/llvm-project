@@ -674,11 +674,13 @@ done:
   // Normally we don't include bss segments in the binary.  In particular if
   // memory is not being imported then we can assume its zero initialized.
   // In the case the memory is imported, and we can use the memory.fill
-  // instruction, then we can also avoid including the segments.
+  // instruction, then we can also avoid including the segments. With
+  // --assume-zeroed-memory, an imported memory is zero like one that is not.
   // Finally, if we are emitting relocations, they may refer to locations within
   // the bss segments, so these segments need to exist in the binary.
   if (ctx.arg.emitRelocs ||
-      (ctx.arg.memoryImport.has_value() && !allowed.count("bulk-memory")))
+      (ctx.arg.memoryImport.has_value() && !ctx.arg.assumeZeroedMemory &&
+       !allowed.count("bulk-memory")))
     ctx.emitBssSegments = true;
 
   if (allowed.count("extended-const"))
@@ -1124,6 +1126,9 @@ static void createFunction(DefinedFunction *func, StringRef bodyContent) {
 }
 
 bool Writer::needsPassiveInitialization(const OutputSegment *segment) {
+  // A memory that already reads as zero needs no bss initialization.
+  if (segment->isBss && ctx.arg.assumeZeroedMemory)
+    return false;
   // If bulk memory features is supported then we can perform bss initialization
   // (via memory.fill) during `__wasm_init_memory`.
   if (ctx.arg.memoryImport.has_value() && !segment->requiredInBinary())

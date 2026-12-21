@@ -637,6 +637,8 @@ static void readConfigs(opt::InputArgList &args) {
   ctx.arg.initialMemory = args::getInteger(args, OPT_initial_memory, 0);
   ctx.arg.maxMemory = args::getInteger(args, OPT_max_memory, 0);
   ctx.arg.noGrowableMemory = args.hasArg(OPT_no_growable_memory);
+  ctx.arg.assumeZeroedMemory = args.hasFlag(OPT_assume_zeroed_memory,
+                                            OPT_no_assume_zeroed_memory, false);
   ctx.arg.zStackSize =
       args::getZOptionValue(args, OPT_z, "stack-size", WasmDefaultPageSize);
   ctx.arg.pageSize = args::getInteger(args, OPT_page_size, WasmDefaultPageSize);
@@ -718,6 +720,10 @@ static void setConfigs() {
   if (ctx.isPic) {
     if (ctx.arg.exportTable)
       error("-shared/-pie is incompatible with --export-table");
+    // A dynamic loader places the module's data in memory that is already in
+    // use.
+    if (ctx.arg.assumeZeroedMemory)
+      error("-shared/-pie is incompatible with --assume-zeroed-memory");
     ctx.arg.importTable = true;
   } else {
     // Default table base.  Defaults to 1, reserving 0 for the NULL function

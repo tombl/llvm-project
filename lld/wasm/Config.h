@@ -93,6 +93,9 @@ struct Config {
   uint64_t initialMemory;
   uint64_t maxMemory;
   bool noGrowableMemory;
+  // Memory, even an imported one, reads as zero where .bss lies whenever the
+  // module initializes its data.
+  bool assumeZeroedMemory;
   // The table offset at which to place function addresses.  We reserve zero
   // for the null function pointer.  This gets set to 1 for executables and 0
   // for shared libraries (since they always added to a dynamic offset at

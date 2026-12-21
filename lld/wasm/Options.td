@@ -216,6 +216,10 @@ def import_memory_with_name: JJ<"import-memory=">,
   HelpText<"Import the module's memory from the passed module with the passed name.">,
   MetaVarName<"<module>,<name>">;
 
+defm assume_zeroed_memory: B<"assume-zeroed-memory",
+    "Assume memory reads as zero where .bss lies whenever the module initializes its data, so .bss needs no zeroing",
+    "Zero .bss when initializing an imported or shared memory (default)">;
+
 def export_memory: FF<"export-memory">,
   HelpText<"Export the module's memory with the default name of \"memory\"">;
 def export_memory_with_name: JJ<"export-memory=">,
