@@ -192,8 +192,11 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     // Linux supplies the process memory and uses the exported function
     // table for signal delivery. Slots 1 and 2 are SIG_IGN and SIG_HOLD.
     // Emit defaults before user inputs so an explicit table base wins.
+    // Exec gives each image a memory that reads as zero, so the start
+    // function need not zero .bss.
     CmdArgs.push_back("--import-memory");
     CmdArgs.push_back("--shared-memory");
+    CmdArgs.push_back("--assume-zeroed-memory");
     if (!HasInput("--import-table"))
       CmdArgs.push_back("--export-table");
     CmdArgs.push_back("--table-base=3");
