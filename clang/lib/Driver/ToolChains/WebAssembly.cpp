@@ -499,6 +499,12 @@ void WebAssembly::addClangTargetOptions(const ArgList &DriverArgs,
     CC1Args.push_back("-exception-model=wasm");
   };
 
+  // The backend lowers exceptions and setjmp/longjmp with Wasm EH for Linux.
+  if (LinuxABI) {
+    BanIncompatibleOptionsForWasmEHSjLj("--target=" + getTriple().str());
+    EnableFeaturesForWasmEHSjLj();
+  }
+
   if (DriverArgs.getLastArg(options::OPT_fwasm_exceptions)) {
     BanIncompatibleOptionsForWasmEHSjLj("-fwasm-exceptions");
     EnableFeaturesForWasmEHSjLj();
@@ -544,6 +550,16 @@ void WebAssembly::addClangTargetOptions(const ArgList &DriverArgs,
       }
     }
   }
+}
+
+void WebAssembly::addClangCC1ASTargetOptions(const ArgList &Args,
+                                             ArgStringList &CC1ASArgs) const {
+  // Accept the instructions that the compiler generates for Linux.
+  if (usesLinuxABI(getTriple()))
+    for (const char *Feature : {"+atomics", "+exception-handling"}) {
+      CC1ASArgs.push_back("-target-feature");
+      CC1ASArgs.push_back(Feature);
+    }
 }
 
 ToolChain::RuntimeLibType WebAssembly::GetDefaultRuntimeLibType() const {
