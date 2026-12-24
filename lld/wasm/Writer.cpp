@@ -10,6 +10,7 @@
 #include "Config.h"
 #include "InputChunks.h"
 #include "InputElement.h"
+#include "LinuxDynamic.h"
 #include "MapFile.h"
 #include "OutputSections.h"
 #include "OutputSegment.h"
@@ -61,6 +62,7 @@ private:
   void createSyntheticInitFunctions();
   void createInitMemoryFunction();
   void createStartFunction();
+  void createLinuxStartFunction();
   void createApplyDataRelocationsFunction();
   void createApplyGlobalRelocationsFunction();
   void createApplyTLSRelocationsFunction();
@@ -106,6 +108,7 @@ private:
   void writeBuildId();
 
   uint64_t fileSize = 0;
+  uint64_t stackTop = 0;
 
   std::vector<WasmInitEntry> initFunctions;
   llvm::MapVector<StringRef, std::vector<InputChunk *>> customSectionMapping;
@@ -358,7 +361,9 @@ void Writer::layoutMemory() {
     log("mem: stack size  = " + Twine(ctx.arg.zStackSize));
     log("mem: stack base  = " + Twine(memoryPtr));
     memoryPtr += ctx.arg.zStackSize;
-    setGlobalPtr(cast<DefinedGlobal>(ctx.sym.stackPointer), memoryPtr);
+    if (auto *g = dyn_cast<DefinedGlobal>(ctx.sym.stackPointer))
+      setGlobalPtr(g, memoryPtr);
+    stackTop = memoryPtr;
     if (ctx.sym.stackHigh)
       ctx.sym.stackHigh->setVA(memoryPtr);
     log("mem: stack top   = " + Twine(memoryPtr));
@@ -424,11 +429,12 @@ void Writer::layoutMemory() {
   // referenced (for example by __builtin_thread_pointer, which should not
   // return NULL).
   if (!ctx.arg.isMultithreaded() && ctx.sym.tlsBase) {
-    setGlobalPtr(ctx.sym.tlsBase, fixedTLSBase);
+    setGlobalPtr(cast<DefinedGlobal>(ctx.sym.tlsBase), fixedTLSBase);
   }
 
   // Make space for the memory initialization flag
-  if (ctx.arg.sharedMemory && hasPassiveInitializedSegments()) {
+  if (ctx.arg.sharedMemory && !ctx.arg.linuxOutput &&
+      hasPassiveInitializedSegments()) {
     memoryPtr = alignTo(memoryPtr, 4);
     ctx.sym.initMemoryFlag = symtab->addSyntheticDataSymbol(
         "__wasm_init_memory_flag", WASM_SYMBOL_VISIBILITY_HIDDEN);
@@ -554,6 +560,12 @@ static void addStartStopSymbols(const OutputSegment *seg) {
 }
 
 void Writer::addSections() {
+  // First, so that they're easy to find.
+  if (isLinuxDynamic()) {
+    if (ctx.isPic && !ctx.arg.shared && !ctx.arg.dynamicLinker.empty())
+      addSection(createInterpSection());
+    addSection(createDynamicSection());
+  }
   addSection(out.dylinkSec);
   addSection(out.typeSec);
   addSection(out.importSec);
@@ -589,6 +601,8 @@ void Writer::finalizeSections() {
     s->finalizeContents();
     fileSize += s->getSize();
   }
+  if (isLinuxDynamic())
+    writeDynamicSegment();
 }
 
 void Writer::populateTargetFeatures() {
@@ -759,6 +773,11 @@ static bool shouldImport(Symbol *sym) {
   if (!sym->isUsedInRegularObj)
     return false;
 
+  // Only the kernel provides functions, which have an import name. Those of
+  // other files are called through the table.
+  if (isLinuxDynamic() && isa<FunctionSymbol>(sym))
+    return sym->isUndefined() && sym->importName.has_value();
+
   // When a symbol is weakly defined in a shared library we need to allow
   // it to be overridden by another module so need to both import
   // and export the symbol.
@@ -808,7 +827,8 @@ void Writer::calculateImports() {
 }
 
 void Writer::calculateExports() {
-  if (ctx.arg.relocatable)
+  // Linux finds code by its slot in the table.
+  if (ctx.arg.relocatable || ctx.arg.linuxOutput)
     return;
 
   if (!ctx.arg.relocatable && ctx.arg.memoryExport.has_value()) {
@@ -1192,7 +1212,8 @@ bool Writer::hasPassiveInitializedSegments() {
 }
 
 void Writer::createSyntheticInitFunctions() {
-  if (ctx.arg.relocatable)
+  // The loader does all of this for dynamic output for Linux.
+  if (ctx.arg.relocatable || isLinuxDynamic())
     return;
 
   static WasmSignature nullSignature = {{}, {}};
@@ -1204,7 +1225,8 @@ void Writer::createSyntheticInitFunctions() {
   // dropped in __wasm_init_memory, which is registered as the start function
   // We also initialize bss segments (using memory.fill) as part of this
   // function.
-  if (hasPassiveInitializedSegments()) {
+  // For Linux, __wasm_start does that. See createLinuxStartFunction.
+  if (hasPassiveInitializedSegments() && !ctx.arg.linuxOutput) {
     ctx.sym.initMemory = symtab->addSyntheticFunction(
         "__wasm_init_memory", WASM_SYMBOL_VISIBILITY_HIDDEN,
         make<SyntheticFunction>(nullSignature, "__wasm_init_memory"));
@@ -1215,6 +1237,10 @@ void Writer::createSyntheticInitFunctions() {
     else if (ctx.arg.sharedMemory)
       ctx.sym.tlsBase->markLive();
   }
+
+  if (ctx.arg.linuxOutput &&
+      llvm::any_of(segments, [](const OutputSegment *s) { return s->isTLS(); }))
+    ctx.sym.tlsBase->markLive();
 
   if (ctx.arg.isMultithreaded()) {
     if (out.globalSec->needsTLSRelocations()) {
@@ -1438,7 +1464,8 @@ void Writer::createInitMemoryFunction() {
           } else {
             writePtrConst(os, s->startVA, is64, "destination address");
             if (ctx.arg.libcallThreadContext)
-              ctx.sym.tlsBase->global->setPointerValue(s->startVA);
+              cast<DefinedGlobal>(ctx.sym.tlsBase)
+                  ->global->setPointerValue(s->startVA);
           }
           writeSetTLSBase(ctx, os);
           if (ctx.isPic) {
@@ -1517,6 +1544,53 @@ void Writer::createInitMemoryFunction() {
   }
 
   createFunction(ctx.sym.initMemory, bodyContent);
+}
+
+// Linux starts a program at its first slot, once, and a loader calls a library's
+// first slot, once. That initializes the memory. A program then goes on to its
+// entry point, but a program without a fixed address has to wait for the loader
+// to relocate it. The memory is zero before.
+void Writer::createLinuxStartFunction() {
+  bool is64 = ctx.arg.is64.value_or(false);
+  std::string bodyContent;
+  raw_string_ostream os(bodyContent);
+  writeUleb128(os, 0, "num locals");
+  if (!ctx.isPic && isLinuxDynamic()) {
+    writePtrConst(os, stackTop, is64, "stack top");
+    writeU8(os, WASM_OPCODE_GLOBAL_SET, "global.set");
+    writeUleb128(os, ctx.sym.stackPointer->getGlobalIndex(), "__stack_pointer");
+  }
+  for (const OutputSegment *s : segments) {
+    if (s->isTLS() && !isLinuxDynamic()) {
+      // The main thread uses the initial contents themselves.
+      writePtrConst(os, s->startVA, is64, "tls base");
+      writeSetTLSBase(ctx, os);
+    }
+    if (s->isBss || !s->size)
+      continue;
+    writePtrConst(os, s->startVA, is64, "destination address");
+    if (ctx.isPic) {
+      writeU8(os, WASM_OPCODE_GLOBAL_GET, "GLOBAL_GET");
+      writeUleb128(os, ctx.sym.memoryBase->getGlobalIndex(), "__memory_base");
+      writeU8(os, is64 ? WASM_OPCODE_I64_ADD : WASM_OPCODE_I32_ADD, "add");
+    }
+    writeI32Const(os, 0, "source segment offset");
+    writeI32Const(os, s->size, "memory region size");
+    writeU8(os, WASM_OPCODE_MISC_PREFIX, "bulk-memory prefix");
+    writeUleb128(os, WASM_OPCODE_MEMORY_INIT, "memory.init");
+    writeUleb128(os, s->index, "segment index immediate");
+    writeU8(os, 0, "memory index immediate");
+  }
+  if (!ctx.isPic) {
+    if (auto *entry =
+            dyn_cast_or_null<DefinedFunction>(symtab->find(ctx.arg.entry))) {
+      writeU8(os, WASM_OPCODE_CALL, "CALL");
+      writeUleb128(os, entry->getFunctionIndex(), "function index");
+    }
+  }
+  writeU8(os, WASM_OPCODE_END, "END");
+  createFunction(cast<DefinedFunction>(symtab->find("__wasm_start")),
+                 bodyContent);
 }
 
 void Writer::createStartFunction() {
@@ -1808,6 +1882,22 @@ void Writer::run() {
   createOutputSegments();
   log("-- createSyntheticSections");
   createSyntheticSections();
+  if (ctx.arg.linuxOutput) {
+    // The first slot. See createLinuxStartFunction.
+    static WasmSignature nullSignature = {{}, {}};
+    DefinedFunction *start = symtab->addSyntheticFunction(
+        "__wasm_start", WASM_SYMBOL_VISIBILITY_HIDDEN,
+        make<SyntheticFunction>(nullSignature, "__wasm_start"));
+    start->markLive();
+    out.elemSec->addEntry(start);
+    // Its size depends on the relocations, so it changes the layout again.
+    if (isLinuxDynamic()) {
+      // As in ELF, memory starts with the headers.
+      segments.insert(segments.begin(), createDynamicSegment());
+      for (auto [i, s] : llvm::enumerate(segments))
+        s->index = i;
+    }
+  }
   log("-- layoutMemory");
   layoutMemory();
 
@@ -1857,6 +1947,11 @@ void Writer::run() {
   calculateImports();
   log("-- scanRelocations");
   scanRelocations();
+  if (isLinuxDynamic()) {
+    log("-- finalizeDynamicSegment");
+    finalizeDynamicSegment(segments);
+    layoutMemory();
+  }
   log("-- finalizeIndirectFunctionTable");
   finalizeIndirectFunctionTable();
   log("-- createSyntheticInitFunctions");
@@ -1881,6 +1976,10 @@ void Writer::run() {
       createInitMemoryFunction();
     }
     createStartFunction();
+    if (ctx.arg.linuxOutput)
+      createLinuxStartFunction();
+    if (isLinuxDynamic())
+      writeStubs();
 
     createCallCtorsFunction();
 
@@ -1889,7 +1988,7 @@ void Writer::run() {
     // If the input contains a call to `__wasm_call_ctors`, either in one of
     // the input objects or an explicit export from the command-line, we
     // assume ctors and dtors are taken care of already.
-    if (!ctx.arg.relocatable && !ctx.isPic &&
+    if (!ctx.arg.relocatable && !ctx.isPic && !ctx.arg.linuxOutput &&
         !ctx.sym.callCtors->isUsedInRegularObj &&
         !ctx.sym.callCtors->isExported()) {
       log("-- createCommandExportWrappers");

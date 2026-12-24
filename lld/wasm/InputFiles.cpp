@@ -10,6 +10,7 @@
 #include "Config.h"
 #include "InputChunks.h"
 #include "InputElement.h"
+#include "LinuxDynamic.h"
 #include "OutputSegment.h"
 #include "SymbolTable.h"
 #include "lld/Common/CommonLinkerContext.h"
@@ -92,7 +93,7 @@ InputFile *createObjectFile(MemoryBufferRef mb, StringRef archiveName,
     if (obj->hasUnmodeledTypes())
       fatal(toString(mb.getBufferIdentifier()) +
             " file has unmodeled reference or GC types");
-    if (obj->isSharedObject())
+    if (obj->isSharedObject() || isLinuxDynamicObject(*obj))
       return make<SharedFile>(mb);
     return make<ObjFile>(mb, archiveName, lazy);
   }
@@ -203,6 +204,9 @@ uint64_t ObjFile::calcNewValue(const WasmRelocation &reloc, uint64_t tombstone,
   case R_WASM_FUNCTION_INDEX_I32:
     return getFunctionSymbol(reloc.Index)->getFunctionIndex();
   case R_WASM_GLOBAL_INDEX_LEB:
+    if (const DefinedFunction *stub = getAddressStub(sym))
+      return stub->getFunctionIndex();
+    [[fallthrough]];
   case R_WASM_GLOBAL_INDEX_I32:
     if (auto gs = dyn_cast<GlobalSymbol>(sym))
       return gs->getGlobalIndex();
@@ -433,6 +437,11 @@ ObjFile::ObjFile(MemoryBufferRef m, StringRef archiveName, bool lazy)
 }
 
 void SharedFile::parse() {
+  soName = sys::path::filename(getName());
+  if (isLinuxDynamicObject(*wasmObj)) {
+    checkArch(wasmObj->getArch());
+    return parseLinuxDynamicObject(this);
+  }
   assert(wasmObj->isSharedObject());
 
   for (const SymbolRef &sym : wasmObj->symbols()) {

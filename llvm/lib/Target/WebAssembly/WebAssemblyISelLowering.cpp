@@ -2071,12 +2071,18 @@ WebAssemblyTargetLowering::LowerGlobalTLSAddress(SDValue Op,
 
   const GlobalValue *GV = GA->getGlobal();
 
-  // Currently only Emscripten supports dynamic linking with threads. Therefore,
-  // on other targets, if we have thread-local storage, only the local-exec
-  // model is possible.
-  auto model = Subtarget->getTargetTriple().isOSEmscripten()
-                   ? GV->getThreadLocalMode()
-                   : GlobalValue::LocalExecTLSModel;
+  // Currently only Emscripten and Linux support dynamic linking with threads.
+  // Therefore, on other targets, if we have thread-local storage, only the
+  // local-exec model is possible.
+  const Triple &TT = Subtarget->getTargetTriple();
+  auto model = GlobalValue::LocalExecTLSModel;
+  if (TT.isOSEmscripten())
+    model = GV->getThreadLocalMode();
+  else if (TT.isOSLinux() && !TT.isWALI() && isPositionIndependent() &&
+           !getTargetMachine().shouldAssumeDSOLocal(GV))
+    // The linker decides how to get at a variable of another library, which
+    // depends on whether this becomes a program or a library.
+    model = GlobalValue::GeneralDynamicTLSModel;
 
   // Unsupported TLS modes
   assert(model != GlobalValue::NotThreadLocal);

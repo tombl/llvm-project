@@ -155,6 +155,13 @@ public:
   explicit SharedFile(MemoryBufferRef m) : WasmFileBase(SharedKind, m) {}
 
   void parse();
+  void addSymbol(Symbol *s) { symbols.push_back(s); }
+
+  // The name for a file that needs this one to give.
+  StringRef soName;
+
+  // If they are known: what it needs, and what it defines or can do without.
+  std::vector<StringRef> undefinedNames, definedNames;
 
   static bool classof(const InputFile *f) { return f->kind() == SharedKind; }
 };

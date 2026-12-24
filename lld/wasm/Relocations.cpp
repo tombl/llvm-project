@@ -9,6 +9,7 @@
 #include "Relocations.h"
 
 #include "InputChunks.h"
+#include "LinuxDynamic.h"
 #include "OutputSegment.h"
 #include "SymbolTable.h"
 #include "SyntheticSections.h"
@@ -76,6 +77,8 @@ static void reportUndefined(ObjFile *file, Symbol *sym) {
 }
 
 static void addGOTEntry(Symbol *sym) {
+  if (isLinuxDynamic())
+    return addAddressStub(sym);
   if (requiresGOTAccess(sym))
     out.importSec->addGOTEntry(sym);
   else
@@ -112,8 +115,13 @@ void scanRelocations(InputChunk *chunk) {
       break;
     case R_WASM_GLOBAL_INDEX_LEB:
     case R_WASM_GLOBAL_INDEX_I32:
-      if (!isa<GlobalSymbol>(sym))
+      if (!isa<GlobalSymbol>(sym) ||
+          (isLinuxDynamic() && sym == ctx.sym.tlsBase))
         addGOTEntry(sym);
+      break;
+    case R_WASM_FUNCTION_INDEX_LEB:
+      if (isLinuxDynamic())
+        addCallStub(cast<FunctionSymbol>(sym));
       break;
     case R_WASM_MEMORY_ADDR_TLS_SLEB:
     case R_WASM_MEMORY_ADDR_TLS_SLEB64:
@@ -167,7 +175,7 @@ void scanRelocations(InputChunk *chunk) {
         // These relocation types are only present in the data section and
         // will be converted into code by `generateRelocationCode`.  This
         // code requires the symbols to have GOT entries.
-        if (requiresGOTAccess(sym))
+        if (requiresGOTAccess(sym) && !isLinuxDynamic())
           addGOTEntry(sym);
         break;
       }
