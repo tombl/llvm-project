@@ -359,10 +359,11 @@ class WebAssemblyLowerEmscriptenEHSjLj final : public ModulePass {
 public:
   static char ID;
 
-  WebAssemblyLowerEmscriptenEHSjLj()
+  WebAssemblyLowerEmscriptenEHSjLj(
+      bool EnableWasmSjLj = WebAssembly::WasmEnableSjLj)
       : ModulePass(ID), EnableEmEH(WebAssembly::WasmEnableEmEH),
         EnableEmSjLj(WebAssembly::WasmEnableEmSjLj),
-        EnableWasmSjLj(WebAssembly::WasmEnableSjLj) {
+        EnableWasmSjLj(EnableWasmSjLj) {
     assert(!(EnableEmSjLj && EnableWasmSjLj) &&
            "Two SjLj modes cannot be turned on at the same time");
     assert(!(EnableEmEH && EnableWasmSjLj) &&
@@ -382,8 +383,8 @@ INITIALIZE_PASS(WebAssemblyLowerEmscriptenEHSjLj, DEBUG_TYPE,
                 "WebAssembly Lower Emscripten Exceptions / Setjmp / Longjmp",
                 false, false)
 
-ModulePass *llvm::createWebAssemblyLowerEmscriptenEHSjLj() {
-  return new WebAssemblyLowerEmscriptenEHSjLj();
+ModulePass *llvm::createWebAssemblyLowerEmscriptenEHSjLj(bool EnableWasmSjLj) {
+  return new WebAssemblyLowerEmscriptenEHSjLj(EnableWasmSjLj);
 }
 
 static bool canThrow(const Value *V) {
@@ -605,7 +606,7 @@ Function *WebAssemblyLowerEmscriptenEHSjLj::getInvokeWrapper(CallBase *CI) {
   return F;
 }
 
-static bool canLongjmp(const Value *Callee) {
+static bool canLongjmp(const Value *Callee, bool EnableWasmSjLj) {
   if (auto *CalleeF = dyn_cast<Function>(Callee))
     if (CalleeF->isIntrinsic())
       return false;
@@ -668,7 +669,7 @@ static bool canLongjmp(const Value *Callee) {
   // intentionally treat it as longjmpable to work around this problem. This is
   // a hacky fix but an easy one.
   if (CalleeName == "__cxa_end_catch")
-    return WebAssembly::WasmEnableSjLj;
+    return EnableWasmSjLj;
   if (CalleeName == "__cxa_begin_catch" ||
       CalleeName == "__cxa_allocate_exception" || CalleeName == "__cxa_throw" ||
       CalleeName == "__clang_call_terminate")
@@ -874,11 +875,11 @@ void WebAssemblyLowerEmscriptenEHSjLj::replaceLongjmpWith(Function *LongjmpF,
   }
 }
 
-static bool containsLongjmpableCalls(const Function *F) {
+static bool containsLongjmpableCalls(const Function *F, bool EnableWasmSjLj) {
   for (const auto &BB : *F)
     for (const auto &I : BB)
       if (const auto *CB = dyn_cast<CallBase>(&I))
-        if (canLongjmp(CB->getCalledOperand()))
+        if (canLongjmp(CB->getCalledOperand(), EnableWasmSjLj))
           return true;
   return false;
 }
@@ -992,7 +993,7 @@ bool WebAssemblyLowerEmscriptenEHSjLj::runOnModule(Module &M) {
         // If a function that calls setjmp does not contain any other calls that
         // can longjmp, we don't need to do any transformation on that function,
         // so can ignore it
-        if (containsLongjmpableCalls(UserF))
+        if (containsLongjmpableCalls(UserF, EnableWasmSjLj))
           SetjmpUsers.insert(UserF);
         else
           SetjmpUsersToNullify.insert(UserF);
@@ -1162,7 +1163,7 @@ bool WebAssemblyLowerEmscriptenEHSjLj::runEHOnFunction(Function &F) {
       // tail: ;; Nothing happened or an exception is thrown
       //   ... Continue exception handling ...
       if (DoSjLj && EnableEmSjLj && !SetjmpUsers.count(&F) &&
-          canLongjmp(Callee)) {
+          canLongjmp(Callee, EnableWasmSjLj)) {
         // Create longjmp.rethrow BB once and share it within the function
         if (!RethrowLongjmpBB) {
           RethrowLongjmpBB = BasicBlock::Create(C, "rethrow.longjmp", &F);
@@ -1458,7 +1459,7 @@ void WebAssemblyLowerEmscriptenEHSjLj::handleLongjmpableCallsForEmscriptenSjLj(
         continue;
 
       const Value *Callee = CI->getCalledOperand();
-      if (!canLongjmp(Callee))
+      if (!canLongjmp(Callee, EnableWasmSjLj))
         continue;
       if (isEmAsmCall(Callee))
         report_fatal_error("Cannot use EM_ASM* alongside setjmp/longjmp in " +
@@ -1729,7 +1730,7 @@ void WebAssemblyLowerEmscriptenEHSjLj::handleLongjmpableCallsForWasmSjLj(
       if (!CI)
         continue;
       const Value *Callee = CI->getCalledOperand();
-      if (!canLongjmp(Callee))
+      if (!canLongjmp(Callee, EnableWasmSjLj))
         continue;
       if (isEmAsmCall(Callee))
         report_fatal_error("Cannot use EM_ASM* alongside setjmp/longjmp in " +

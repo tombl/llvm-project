@@ -48,6 +48,7 @@ STATISTIC(NumCatchUnwindMismatches, "Number of catch unwind mismatches found");
 namespace {
 class WebAssemblyCFGStackify final : public MachineFunctionPass {
   MachineDominatorTree *MDT;
+  bool UseLegacyEH;
 
   StringRef getPassName() const override { return "WebAssembly CFG Stackify"; }
 
@@ -1851,8 +1852,7 @@ bool WebAssemblyCFGStackify::fixCallUnwindMismatches(MachineFunction &MF) {
         EHPadStack.pop_back();
       else if (MI.getOpcode() == WebAssembly::DELEGATE)
         EHPadStack.push_back(MI.getOperand(0).getMBB());
-      else if (WebAssembly::WasmUseLegacyEH &&
-               WebAssembly::isCatch(MI.getOpcode()))
+      else if (UseLegacyEH && WebAssembly::isCatch(MI.getOpcode()))
         EHPadStack.push_back(MI.getParent());
       else if (MI.getOpcode() == WebAssembly::END_TRY_TABLE)
         // In case of the legacy EH, 'catch' instruction is always an EH pad for
@@ -2002,11 +2002,9 @@ bool WebAssemblyCFGStackify::fixCallUnwindMismatches(MachineFunction &MF) {
         EHPadStack.pop_back();
       else if (MI.getOpcode() == WebAssembly::DELEGATE)
         EHPadStack.push_back(MI.getOperand(0).getMBB());
-      else if (WebAssembly::WasmUseLegacyEH &&
-               WebAssembly::isCatch(MI.getOpcode()))
+      else if (UseLegacyEH && WebAssembly::isCatch(MI.getOpcode()))
         EHPadStack.push_back(MI.getParent());
-      else if (!WebAssembly::WasmUseLegacyEH &&
-               MI.getOpcode() == WebAssembly::END_TRY_TABLE)
+      else if (!UseLegacyEH && MI.getOpcode() == WebAssembly::END_TRY_TABLE)
         EHPadStack.push_back(TryToEHPad[EndToBegin[&MI]]);
     }
 
@@ -2022,7 +2020,7 @@ bool WebAssemblyCFGStackify::fixCallUnwindMismatches(MachineFunction &MF) {
 
   // When end_loop is before end_try_table within the same BB in unwind
   // destinations, we should split the end_loop into another BB.
-  if (!WebAssembly::WasmUseLegacyEH)
+  if (!UseLegacyEH)
     for (auto &[UnwindDest, _] : UnwindDestToTryRanges) {
       auto It = EHPadToTry.find(UnwindDest);
       // If UnwindDest is the fake caller block, it will not be in EHPadToTry
@@ -2063,7 +2061,7 @@ bool WebAssemblyCFGStackify::fixCallUnwindMismatches(MachineFunction &MF) {
           MBB->removeSuccessor(EHPad);
       }
 
-      if (WebAssembly::WasmUseLegacyEH)
+      if (UseLegacyEH)
         addNestedTryDelegate(RangeBegin, RangeEnd, UnwindDest);
       else
         addNestedTryTable(RangeBegin, RangeEnd, UnwindDest);
@@ -2280,7 +2278,7 @@ bool WebAssemblyCFGStackify::fixCatchUnwindMismatches(MachineFunction &MF) {
   for (auto &[EHPad, UnwindDest] : EHPadToUnwindDest) {
     MachineInstr *Try = EHPadToTry[EHPad];
     MachineInstr *EndTry = BeginToEnd[Try];
-    if (WebAssembly::WasmUseLegacyEH) {
+    if (UseLegacyEH) {
       addNestedTryDelegate(Try, EndTry, UnwindDest);
       NewEndTryBBs.insert(EndTry->getParent());
     } else {
@@ -2288,7 +2286,7 @@ bool WebAssemblyCFGStackify::fixCatchUnwindMismatches(MachineFunction &MF) {
     }
   }
 
-  if (!WebAssembly::WasmUseLegacyEH)
+  if (!UseLegacyEH)
     return true;
 
   // Adding a try-delegate wrapping an existing try-catch-end can make existing
@@ -2520,7 +2518,7 @@ void WebAssemblyCFGStackify::placeMarkers(MachineFunction &MF) {
       // Place the TRY/TRY_TABLE for MBB if MBB is the EH pad of an exception.
       if (MCAI.getExceptionHandlingType() == ExceptionHandling::Wasm &&
           MF.getFunction().hasPersonalityFn()) {
-        if (WebAssembly::WasmUseLegacyEH)
+        if (UseLegacyEH)
           placeTryMarker(MBB);
         else
           placeTryTableMarker(MBB);
@@ -2704,6 +2702,8 @@ bool WebAssemblyCFGStackify::runOnMachineFunction(MachineFunction &MF) {
                     << MF.getName() << '\n');
   const MCAsmInfo &MCAI = MF.getTarget().getMCAsmInfo();
   MDT = &getAnalysis<MachineDominatorTreeWrapperPass>().getDomTree();
+  UseLegacyEH = static_cast<const WebAssemblyTargetMachine &>(MF.getTarget())
+                    .useLegacyWasmEH();
 
   releaseMemory();
 
@@ -2716,7 +2716,7 @@ bool WebAssemblyCFGStackify::runOnMachineFunction(MachineFunction &MF) {
 
   // Remove unnecessary instructions possibly introduced by try/end_trys.
   if (MCAI.getExceptionHandlingType() == ExceptionHandling::Wasm &&
-      MF.getFunction().hasPersonalityFn() && WebAssembly::WasmUseLegacyEH)
+      MF.getFunction().hasPersonalityFn() && UseLegacyEH)
     removeUnnecessaryInstrs(MF);
 
   // Convert MBB operands in terminators to relative depth immediates.

@@ -134,12 +134,24 @@ static Reloc::Model getEffectiveRelocModel(std::optional<Reloc::Model> RM) {
   return RM.value_or(Reloc::Static);
 }
 
-using WebAssembly::WasmEnableEH;
 using WebAssembly::WasmEnableEmEH;
 using WebAssembly::WasmEnableEmSjLj;
-using WebAssembly::WasmEnableSjLj;
 
-static void basicCheckForEHAndSjLj(TargetMachine *TM) {
+// Linux programs use Wasm exception handling, in its standardized encoding, for
+// both C++ exceptions and setjmp/longjmp. libc and the C++ runtime are built
+// for it, so every object has to agree, including those that LTO generates.
+// WALI also uses a Linux triple, but has a different process ABI.
+static bool defaultsToWasmEH(const Triple &TT) {
+  return TT.isOSLinux() && !TT.isWALI();
+}
+
+static bool getOptionOr(const cl::opt<bool> &Option, bool Default) {
+  return Option.getNumOccurrences() ? Option : Default;
+}
+
+static void basicCheckForEHAndSjLj(WebAssemblyTargetMachine *TM) {
+  const bool WasmEnableEH = TM->enableWasmEH();
+  const bool WasmEnableSjLj = TM->enableWasmSjLj();
 
   // You can't enable two modes of EH at the same time
   if (WasmEnableEmEH && WasmEnableEH)
@@ -157,7 +169,7 @@ static void basicCheckForEHAndSjLj(TargetMachine *TM) {
   if (TM->Options.ExceptionModel == ExceptionHandling::None) {
     // FIXME: These flags should be removed in favor of directly using the
     // generically configured ExceptionsType
-    if (WebAssembly::WasmEnableEH || WebAssembly::WasmEnableSjLj)
+    if (WasmEnableEH || WasmEnableSjLj)
       TM->Options.ExceptionModel = ExceptionHandling::Wasm;
   }
 
@@ -195,7 +207,14 @@ WebAssemblyTargetMachine::WebAssemblyTargetMachine(
                                getEffectiveRelocModel(RM),
                                getEffectiveCodeModel(CM, CodeModel::Large), OL),
       TLOF(new WebAssemblyTargetObjectFile()),
-      UsesMultivalueABI(Options.MCOptions.getABIName() == "experimental-mv") {
+      UsesMultivalueABI(Options.MCOptions.getABIName() == "experimental-mv"),
+      EnableWasmEH(
+          getOptionOr(WebAssembly::WasmEnableEH, defaultsToWasmEH(TT))),
+      EnableWasmSjLj(
+          getOptionOr(WebAssembly::WasmEnableSjLj, defaultsToWasmEH(TT))),
+      UseLegacyWasmEH(
+          getOptionOr(WebAssembly::WasmUseLegacyEH,
+                      WebAssembly::WasmUseLegacyEH && !defaultsToWasmEH(TT))) {
   // WebAssembly type-checks instructions, but a noreturn function with a return
   // type that doesn't match the context will cause a check failure. So we lower
   // LLVM 'unreachable' to ISD::TRAP and then lower that to WebAssembly's
@@ -505,7 +524,8 @@ void WebAssemblyPassConfig::addIRPasses() {
   // TargetPassConfig::addPassesToHandleExceptions, but that runs after these IR
   // passes and Emscripten SjLj handling expects all invokes to be lowered
   // before.
-  if (!WasmEnableEmEH && !WasmEnableEH) {
+  const auto &WasmTM = getWebAssemblyTargetMachine();
+  if (!WasmEnableEmEH && !WasmTM.enableWasmEH()) {
     addPass(createLowerInvokePass());
     // The lower invoke pass may create unreachable code. Remove it in order not
     // to process dead blocks in setjmp/longjmp handling.
@@ -516,8 +536,8 @@ void WebAssemblyPassConfig::addIRPasses() {
   // done in WasmEHPrepare pass, Wasm SjLj preparation shares libraries and
   // transformation algorithms with Emscripten SjLj, so we run
   // LowerEmscriptenEHSjLj pass also when Wasm SjLj is enabled.
-  if (WasmEnableEmEH || WasmEnableEmSjLj || WasmEnableSjLj)
-    addPass(createWebAssemblyLowerEmscriptenEHSjLj());
+  if (WasmEnableEmEH || WasmEnableEmSjLj || WasmTM.enableWasmSjLj())
+    addPass(createWebAssemblyLowerEmscriptenEHSjLj(WasmTM.enableWasmSjLj()));
 
   // Expand indirectbr instructions to switches.
   addPass(createIndirectBrExpandPass());
