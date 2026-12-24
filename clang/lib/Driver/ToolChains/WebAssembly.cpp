@@ -222,13 +222,13 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
                                !HasInput("-shared") && !HasInput("--shared") &&
                                !HasInput("-pie") && !HasInput("--pie");
   if (LinuxExecutable) {
-    // Linux supplies the process memory and uses the exported function
-    // table for signal delivery. Slots 1 and 2 are SIG_IGN and SIG_HOLD.
+    // Linux supplies the process memory and each thread's function table.
+    // Slots 1 and 2 are SIG_IGN and SIG_HOLD.
     // Emit defaults before user inputs so that explicit options win.
     CmdArgs.push_back("--import-memory");
     CmdArgs.push_back("--shared-memory");
-    if (!HasInput("--import-table"))
-      CmdArgs.push_back("--export-table");
+    if (!HasInput("--export-table"))
+      CmdArgs.push_back("--import-table");
     CmdArgs.push_back("--table-base=3");
     if (!HasInput("--no-growable-memory"))
       CmdArgs.push_back(

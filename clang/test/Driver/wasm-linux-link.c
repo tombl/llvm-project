@@ -4,7 +4,7 @@
 // EXE-SAME: "+atomics"
 // EXE-SAME: "+bulk-memory"
 // EXE: wasm-ld
-// EXE-SAME: crt1.o" "--import-memory" "--shared-memory" "--export-table" "--table-base=3" "--max-memory=268435456" "-z" "stack-size=8388608"
+// EXE-SAME: crt1.o" "--import-memory" "--shared-memory" "--import-table" "--table-base=3" "--max-memory=268435456" "-z" "stack-size=8388608"
 // EXE-SAME: "-lc"
 
 // The caller's options come after the defaults, so they win.
@@ -27,7 +27,7 @@
 // RUN: %clangxx -### --target=wasm32-unknown-linux-musl -r -pthread %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=PARTIAL %s
 // PARTIAL: wasm-ld
-// PARTIAL-NOT: {{crt1.o|--import-memory|--shared-memory|--export-table|--table-base|--max-memory|stack-size}}
+// PARTIAL-NOT: {{crt1.o|--import-memory|--shared-memory|--import-table|--table-base|--max-memory|stack-size}}
 // PARTIAL-SAME: "-r"
 // PARTIAL-NOT: {{-lc|-lpthread|clang_rt|--shared-memory}}
 
@@ -39,7 +39,7 @@
 // RUN:   | FileCheck --check-prefix=FORWARD %s
 // FORWARD: wasm-ld
 // FORWARD-SAME: crt1.o"
-// FORWARD-NOT: {{--import-memory|--shared-memory|--export-table|--table-base|--max-memory|stack-size}}
+// FORWARD-NOT: {{--import-memory|--shared-memory|--import-table|--table-base|--max-memory|stack-size}}
 // FORWARD-SAME: "{{-r|--relocatable}}"
 // FORWARD-SAME: "-lc"
 
@@ -52,13 +52,13 @@
 // RUN: %clang -### --target=wasm32-unknown-unknown %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=OTHER %s
 // OTHER: wasm-ld
-// OTHER-NOT: {{--import-memory|--shared-memory|--export-table|--table-base|--max-memory|stack-size}}
+// OTHER-NOT: {{--import-memory|--shared-memory|--import-table|--table-base|--max-memory|stack-size}}
 
-// RUN: %clang -### --target=wasm32-unknown-linux-musl -Wl,--import-table %s 2>&1 \
+// RUN: %clang -### --target=wasm32-unknown-linux-musl -Wl,--export-table %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=TABLE %s
 // TABLE: wasm-ld
-// TABLE-NOT: --export-table
-// TABLE-SAME: "--import-table"
+// TABLE-NOT: --import-table
+// TABLE-SAME: "--export-table"
 
 // RUN: %clang -### --target=wasm32-unknown-linux-musl --sysroot=/foo -fsyntax-only %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=HEADERS %s
