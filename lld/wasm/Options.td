@@ -135,6 +135,9 @@ defm reproduce: EEq<"reproduce", "Dump linker invocation and input files for deb
 defm dynamic_linker: Eq<"dynamic-linker",
   "Which dynamic linker a program for Linux uses">;
 
+defm dynamic_list: Eq<"dynamic-list",
+  "Read a list of symbols that another file may replace, for Linux">;
+
 defm rpath: Eq<"rpath", "Add a DT_RUNPATH to the output">;
 
 defm rsp_quoting: Eq<"rsp-quoting", "Quoting style for response files">,

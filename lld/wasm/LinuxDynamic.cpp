@@ -143,8 +143,15 @@ bool isLinuxDynamic() {
   return ctx.arg.linuxOutput && (ctx.isPic || !ctx.arg.soName.empty());
 }
 
+static bool isListed(const Symbol *sym) {
+  return !sym->isHidden() && !sym->isLocal() &&
+         ctx.arg.dynamicList.contains(sym->getName());
+}
+
 bool isPreemptible(const Symbol *sym) {
   if (sym->isShared())
+    return true;
+  if (isListed(sym))
     return true;
   if (!ctx.isPic || sym->isHidden() || sym->isLocal())
     return false;
@@ -268,7 +275,7 @@ const DefinedFunction *getAddressStub(const Symbol *sym) {
 static bool callsThroughCell(const FunctionSymbol *sym) {
   if (!isPreemptible(sym))
     return false;
-  return !sym->isDefined() || sym->isShared() || sym->isWeak();
+  return !sym->isDefined() || sym->isShared() || sym->isWeak() || isListed(sym);
 }
 
 void addCallStub(FunctionSymbol *sym) {

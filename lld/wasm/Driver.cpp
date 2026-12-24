@@ -531,6 +531,25 @@ getBuildId(opt::InputArgList &args) {
   return {BuildIdKind::None, {}};
 }
 
+// Reads names from "{ name; name; };", which is all of a version script's
+// syntax that means anything here.
+static void readDynamicList(StringRef path) {
+  std::optional<MemoryBufferRef> buffer = readFile(path);
+  if (!buffer)
+    return;
+  StringRef body = buffer->getBuffer().trim();
+  if (!body.consume_front("{") || !body.consume_back(";") ||
+      !body.rtrim().consume_back("}")) {
+    error(path + ": expected { symbol; ... };");
+    return;
+  }
+  SmallVector<StringRef, 0> names;
+  body.rtrim().drop_back().split(names, ';');
+  for (StringRef name : names)
+    if (name = name.trim(); !name.empty())
+      ctx.arg.dynamicList.insert(name);
+}
+
 // Initializes Config members by the command line options.
 static void readConfigs(opt::InputArgList &args) {
   ctx.arg.allowMultipleDefinition =
@@ -589,6 +608,8 @@ static void readConfigs(opt::InputArgList &args) {
   ctx.arg.relocatable = args.hasArg(OPT_relocatable);
   ctx.arg.rpath = args::getStrings(args, OPT_rpath);
   ctx.arg.dynamicLinker = args.getLastArgValue(OPT_dynamic_linker);
+  for (auto *arg : args.filtered(OPT_dynamic_list))
+    readDynamicList(arg->getValue());
   ctx.arg.gcSections =
       args.hasFlag(OPT_gc_sections, OPT_no_gc_sections, !ctx.arg.relocatable);
   for (auto *arg : args.filtered(OPT_keep_section))
