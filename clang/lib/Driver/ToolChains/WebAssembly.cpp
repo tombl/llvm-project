@@ -83,6 +83,16 @@ static bool usesLinuxABI(const llvm::Triple &Triple) {
   return Triple.isOSLinux() && !Triple.isWALI();
 }
 
+// The most memory a Linux program can grow to, unless its link says otherwise.
+// Shared memory has to declare a maximum, and without one the linker allows no
+// growth at all. Some engines reserve the whole maximum for every process, from
+// a limited address space, so this isn't the 4 GiB that wasm32 could address.
+static constexpr uint64_t LinuxMaxMemory = 256 * 1024 * 1024;
+
+// The usual size of the main thread's stack on Linux. The linker's 64 KiB is
+// too small for ordinary programs.
+static constexpr uint64_t LinuxStackSize = 8 * 1024 * 1024;
+
 static bool WantsPthread(const llvm::Triple &Triple, const ArgList &Args) {
   bool WantsPthread =
       Args.hasFlag(options::OPT_pthread, options::OPT_no_pthread, false);
@@ -214,12 +224,18 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   if (LinuxExecutable) {
     // Linux supplies the process memory and uses the exported function
     // table for signal delivery. Slots 1 and 2 are SIG_IGN and SIG_HOLD.
-    // Emit defaults before user inputs so an explicit table base wins.
+    // Emit defaults before user inputs so that explicit options win.
     CmdArgs.push_back("--import-memory");
     CmdArgs.push_back("--shared-memory");
     if (!HasInput("--import-table"))
       CmdArgs.push_back("--export-table");
     CmdArgs.push_back("--table-base=3");
+    if (!HasInput("--no-growable-memory"))
+      CmdArgs.push_back(
+          Args.MakeArgString("--max-memory=" + Twine(LinuxMaxMemory)));
+    CmdArgs.push_back("-z");
+    CmdArgs.push_back(
+        Args.MakeArgString("stack-size=" + Twine(LinuxStackSize)));
   }
   llvm::append_range(CmdArgs, LinkerInputs);
 

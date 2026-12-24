@@ -10,4 +10,4 @@
 // LINUX: wasm-ld{{.*}}" "--table-base=3"
 // NON-LINUX: wasm-ld
 // NON-LINUX-NOT: --table-base
-// EXPLICIT: wasm-ld{{.*}}" "--table-base=3" "--table-base=7"
+// EXPLICIT: wasm-ld{{.*}}" "--table-base=3"{{.*}} "--table-base=7"
