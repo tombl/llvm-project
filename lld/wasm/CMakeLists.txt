@@ -6,6 +6,7 @@ add_lld_library(lldWasm
   Driver.cpp
   InputChunks.cpp
   InputFiles.cpp
+  LinkerScript.cpp
   LTO.cpp
   MapFile.cpp
   MarkLive.cpp

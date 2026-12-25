@@ -224,6 +224,9 @@ def export_memory_with_name: JJ<"export-memory=">,
 def shared_memory: FF<"shared-memory">,
   HelpText<"Use shared linear memory">;
 
+defm script: Eq<"script", "Lay out linear memory as a linker script says">;
+def: JoinedOrSeparate<["-"], "T">, Alias<script>;
+
 defm soname: Eq<"soname", "Set the module name in the generated name section">;
 
 def import_table: FF<"import-table">,

@@ -10,6 +10,7 @@
 #include "Config.h"
 #include "InputChunks.h"
 #include "InputElement.h"
+#include "LinkerScript.h"
 #include "MapFile.h"
 #include "OutputSections.h"
 #include "OutputSegment.h"
@@ -391,7 +392,23 @@ void Writer::layoutMemory() {
 
   out.dylinkSec->memAlign = 0;
   uint64_t fixedTLSBase = memoryPtr;
+  if (ctx.script) {
+    memoryPtr = ctx.script->assignAddresses(memoryPtr, segments);
+    // As in createOutputSegments(), .bss goes last: it isn't in the binary, so
+    // it must not take up segment indexes.
+    llvm::stable_sort(segments,
+                      [](const OutputSegment *a, const OutputSegment *b) {
+                        return a->isBss < b->isBss;
+                      });
+    for (size_t i = 0; i < segments.size(); ++i)
+      segments[i]->index = i;
+  }
   for (OutputSegment *seg : segments) {
+    if (ctx.script) {
+      log(formatv("mem: {0,-15} offset={1,-8} size={2,-8}", seg->name,
+                  seg->startVA, seg->size));
+      continue;
+    }
     out.dylinkSec->memAlign = std::max(out.dylinkSec->memAlign, seg->alignment);
     memoryPtr = alignTo(memoryPtr, 1ULL << seg->alignment);
     seg->startVA = memoryPtr;
@@ -1804,14 +1821,17 @@ void Writer::run() {
   if (!ctx.isPic && ctx.sym.tableBase)
     setGlobalPtr(cast<DefinedGlobal>(ctx.sym.tableBase), ctx.arg.tableBase);
 
-  log("-- createOutputSegments");
-  createOutputSegments();
+  // A linker script creates its own segments as it lays out memory.
+  if (!ctx.script) {
+    log("-- createOutputSegments");
+    createOutputSegments();
+  }
   log("-- createSyntheticSections");
   createSyntheticSections();
   log("-- layoutMemory");
   layoutMemory();
 
-  if (!ctx.arg.relocatable) {
+  if (!ctx.arg.relocatable && !ctx.script) {
     // Create linker synthesized __start_SECNAME/__stop_SECNAME symbols
     // This has to be done after memory layout is performed.
     for (const OutputSegment *seg : segments) {
