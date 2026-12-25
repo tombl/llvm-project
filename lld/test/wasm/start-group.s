@@ -9,12 +9,13 @@
 # RUN: llvm-ar rcs liba.a a.o c.o
 # RUN: llvm-ar rcs libb.a b.o
 
-# RUN: wasm-ld start.o liba.a libb.a -o plain.wasm
-# RUN: wasm-ld start.o --start-group liba.a libb.a --end-group -o long.wasm
-# RUN: wasm-ld start.o '-(' liba.a libb.a '-)' -o short.wasm
-# RUN: cmp plain.wasm long.wasm
-# RUN: cmp plain.wasm short.wasm
-# RUN: llvm-nm plain.wasm | FileCheck %s
+# RUN: mkdir plain long short
+# RUN: wasm-ld start.o liba.a libb.a -o plain/out.wasm
+# RUN: wasm-ld start.o --start-group liba.a libb.a --end-group -o long/out.wasm
+# RUN: wasm-ld start.o '-(' liba.a libb.a '-)' -o short/out.wasm
+# RUN: cmp plain/out.wasm long/out.wasm
+# RUN: cmp plain/out.wasm short/out.wasm
+# RUN: llvm-nm plain/out.wasm | FileCheck %s
 
 # CHECK-DAG: t a
 # CHECK-DAG: t b
