@@ -239,12 +239,13 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
                            !LinuxShared && !HasInput("-shared") &&
                            !HasInput("--shared") && !HasInput("-pie") &&
                            !HasInput("--pie");
+  // Emit defaults before user inputs so that explicit options win. A library
+  // must accept the memory of any program. The main stack of a dynamic program
+  // is its loader's.
+  if ((LinuxStatic || LinuxPIE) && !HasInput("--no-growable-memory"))
+    CmdArgs.push_back(
+        Args.MakeArgString("--max-memory=" + Twine(LinuxMaxMemory)));
   if (LinuxStatic) {
-    // Emit defaults before user inputs so that explicit options win. The memory
-    // and the main stack of a dynamic program are its loader's.
-    if (!HasInput("--no-growable-memory"))
-      CmdArgs.push_back(
-          Args.MakeArgString("--max-memory=" + Twine(LinuxMaxMemory)));
     CmdArgs.push_back("-z");
     CmdArgs.push_back(
         Args.MakeArgString("stack-size=" + Twine(LinuxStackSize)));
