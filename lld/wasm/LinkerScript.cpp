@@ -21,7 +21,6 @@
 #include "SymbolTable.h"
 #include "Symbols.h"
 #include "lld/Common/CommonLinkerContext.h"
-#include "lld/Common/ScriptLexer.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -43,10 +42,101 @@ namespace {
 
 using Expr = std::function<uint64_t()>;
 
+// Splits a script into tokens. The tokens differ between expressions, where
+// `a-b` is three, and everything else, where it is a name.
+class ScriptLexer {
+protected:
+  enum class State { Script, Expr };
+  struct Token {
+    StringRef str;
+    explicit operator bool() const { return !str.empty(); }
+    operator StringRef() const { return str; }
+  };
+
+  ScriptLexer(MemoryBufferRef mb)
+      : filename(mb.getBufferIdentifier()), begin(mb.getBufferStart()),
+        rest(mb.getBuffer()) {}
+
+  std::string getCurrentLocation() {
+    size_t line = 1 + StringRef(begin, prev.data() - begin).count('\n');
+    return (filename + ":" + Twine(line)).str();
+  }
+  // Errors cascade, so report only the first.
+  void setError(const Twine &msg) {
+    if (!errorCount())
+      error(getCurrentLocation() + ": " + msg);
+  }
+  bool atEOF() { return errorCount() || (rest = skipSpace(rest)).empty(); }
+  StringRef peek() {
+    if (atEOF())
+      return "";
+    if (rest[0] == '"')
+      return rest.substr(0, rest.find('"', 1) + 1);
+    if (lexState == State::Expr && rest.starts_with("<<"))
+      return rest.substr(0, 2);
+    StringRef tok = rest.take_while([&](char c) {
+      return isAlnum(c) || StringRef("_.$").contains(c) ||
+             (lexState == State::Script &&
+              StringRef("/\\~=+[]*?-!^:").contains(c));
+    });
+    return tok.empty() ? rest.substr(0, 1) : tok;
+  }
+  StringRef next() {
+    StringRef tok = peek();
+    if (!tok.empty()) {
+      prev = tok;
+      rest = rest.substr(tok.size());
+    }
+    return tok;
+  }
+  bool consume(StringRef tok) {
+    if (peek() != tok)
+      return false;
+    next();
+    return true;
+  }
+  void expect(StringRef tok) {
+    if (atEOF())
+      setError("unexpected EOF");
+    else if (StringRef got = next(); got != tok)
+      setError(tok + " expected, but got " + got);
+  }
+  Token till(StringRef tok) {
+    if (atEOF())
+      setError("unexpected EOF");
+    StringRef str = next();
+    return {str == tok ? "" : str};
+  }
+
+  State lexState = State::Script;
+
+private:
+  StringRef skipSpace(StringRef s) {
+    while (true) {
+      s = s.ltrim();
+      if (s.starts_with("/*")) {
+        size_t e = s.find("*/", 2);
+        if (e == StringRef::npos)
+          setError("unclosed comment in a linker script");
+        s = e == StringRef::npos ? "" : s.substr(e + 2);
+      } else if (s.starts_with("#")) {
+        s = s.drop_until([](char c) { return c == '\n'; });
+      } else {
+        return s;
+      }
+    }
+  }
+
+  StringRef filename;
+  const char *begin;
+  StringRef rest;
+  StringRef prev = {begin, 0};
+};
+
 class ScriptParser final : ScriptLexer {
 public:
   ScriptParser(LinkerScript &script, MemoryBufferRef mb)
-      : ScriptLexer(commonContext(), mb), script(script) {}
+      : ScriptLexer(mb), script(script) {}
 
   void readScript();
 

@@ -6,8 +6,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#ifndef LLD_COMMON_SCRIPT_LEXER_H
-#define LLD_COMMON_SCRIPT_LEXER_H
+#ifndef LLD_ELF_SCRIPT_LEXER_H
+#define LLD_ELF_SCRIPT_LEXER_H
 
 #include "lld/Common/LLVM.h"
 #include "llvm/ADT/DenseSet.h"
@@ -15,8 +15,8 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MemoryBufferRef.h"
 
-namespace lld {
-class CommonLinkerContext;
+namespace lld::elf {
+struct Ctx;
 
 class ScriptLexer {
 protected:
@@ -30,9 +30,9 @@ protected:
     bool isUnderSysroot = false;
 
     Buffer() = default;
-    Buffer(MemoryBufferRef mb, StringRef sysroot);
+    Buffer(Ctx &ctx, MemoryBufferRef mb);
   };
-  CommonLinkerContext &ctx;
+  Ctx &ctx;
   // The currently lexed buffer. INCLUDE runs a nested parse on a new `Buffer`,
   // similar to a call stack frame.
   Buffer curBuf;
@@ -66,8 +66,7 @@ protected:
   bool eof = false;
 
 public:
-  ScriptLexer(CommonLinkerContext &ctx, MemoryBufferRef mb,
-              StringRef sysroot = {});
+  explicit ScriptLexer(Ctx &ctx, MemoryBufferRef mb);
 
   void setError(const Twine &msg);
   void lex();
@@ -86,6 +85,6 @@ private:
   size_t getColumnNumber();
 };
 
-} // namespace lld
+} // namespace lld::elf
 
 #endif

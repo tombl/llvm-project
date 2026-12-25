@@ -17,10 +17,10 @@
 #include "InputFiles.h"
 #include "LinkerScript.h"
 #include "OutputSections.h"
+#include "ScriptLexer.h"
 #include "SymbolTable.h"
 #include "Symbols.h"
 #include "Target.h"
-#include "lld/Common/ScriptLexer.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSwitch.h"
@@ -45,8 +45,7 @@ using namespace lld::elf;
 namespace {
 class ScriptParser final : ScriptLexer {
 public:
-  ScriptParser(Ctx &ctx, MemoryBufferRef mb)
-      : ScriptLexer(ctx, mb, ctx.arg.sysroot), ctx(ctx) {}
+  ScriptParser(Ctx &ctx, MemoryBufferRef mb) : ScriptLexer(ctx, mb), ctx(ctx) {}
 
   void readLinkerScript();
   void readVersionScript();
@@ -412,7 +411,7 @@ void ScriptParser::readInclude(llvm::function_ref<void()> parse) {
   if (!mb)
     return;
 
-  SaveAndRestore savedBuf(curBuf, Buffer(*mb, ctx.arg.sysroot));
+  SaveAndRestore savedBuf(curBuf, Buffer(ctx, *mb));
   SaveAndRestore savedPrevTok(prevTok, StringRef());
   SaveAndRestore savedPrevTokLine(prevTokLine, size_t(1));
   parse();

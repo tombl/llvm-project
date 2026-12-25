@@ -26,8 +26,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "lld/Common/ScriptLexer.h"
-#include "lld/Common/CommonLinkerContext.h"
+#include "ScriptLexer.h"
+#include "Config.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FileSystem.h"
@@ -35,24 +35,24 @@
 
 using namespace llvm;
 using namespace lld;
+using namespace lld::elf;
 
-ScriptLexer::Buffer::Buffer(MemoryBufferRef mb, StringRef sysroot)
+ScriptLexer::Buffer::Buffer(Ctx &ctx, MemoryBufferRef mb)
     : s(mb.getBuffer()), filename(mb.getBufferIdentifier()),
       begin(mb.getBufferStart()) {
-  if (sysroot == "")
+  if (ctx.arg.sysroot == "")
     return;
   StringRef path = filename;
   for (; !path.empty(); path = sys::path::parent_path(path)) {
-    if (!sys::fs::equivalent(sysroot, path))
+    if (!sys::fs::equivalent(ctx.arg.sysroot, path))
       continue;
     isUnderSysroot = true;
     return;
   }
 }
 
-ScriptLexer::ScriptLexer(CommonLinkerContext &ctx, MemoryBufferRef mb,
-                         StringRef sysroot)
-    : ctx(ctx), curBuf(mb, sysroot) {
+ScriptLexer::ScriptLexer(Ctx &ctx, MemoryBufferRef mb)
+    : ctx(ctx), curBuf(ctx, mb) {
   activeFilenames.insert(mb.getBufferIdentifier());
 }
 
@@ -76,14 +76,14 @@ std::string ScriptLexer::getCurrentLocation() {
 
 // We don't want to record cascading errors. Keep only the first one.
 void ScriptLexer::setError(const Twine &msg) {
-  if (ctx.e.errorCount)
+  if (errCount(ctx))
     return;
 
   std::string s = (getCurrentLocation() + ": " + msg).str();
   if (prevTok.size())
     s += "\n>>> " + getLine().str() + "\n>>> " +
          std::string(getColumnNumber(), ' ') + "^";
-  ctx.e.error(s);
+  ErrAlways(ctx) << s;
 }
 
 void ScriptLexer::lex() {
@@ -107,8 +107,8 @@ void ScriptLexer::lex() {
       if (e == StringRef::npos) {
         size_t lineno =
             StringRef(curBuf.begin, s.data() - curBuf.begin).count('\n');
-        ctx.e.error(curBuf.filename + ":" + Twine(lineno + 1) +
-                    ": unclosed quote");
+        ErrAlways(ctx) << curBuf.filename << ":" << (lineno + 1)
+                       << ": unclosed quote";
         return;
       }
 
@@ -215,7 +215,7 @@ StringRef ScriptLexer::skipSpace(StringRef s) {
 }
 
 // Used to determine whether to stop parsing. Treat errors like EOF.
-bool ScriptLexer::atEOF() { return eof || ctx.e.errorCount; }
+bool ScriptLexer::atEOF() { return eof || errCount(ctx); }
 
 StringRef ScriptLexer::next() {
   prevTok = peek();
@@ -247,7 +247,7 @@ bool ScriptLexer::consume(StringRef tok) {
 void ScriptLexer::skip() { (void)next(); }
 
 void ScriptLexer::expect(StringRef expect) {
-  if (ctx.e.errorCount)
+  if (errCount(ctx))
     return;
   StringRef tok = next();
   if (tok != expect) {
