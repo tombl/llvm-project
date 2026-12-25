@@ -252,6 +252,31 @@ For example a runtime call to a weak undefined function ``foo`` will up trapping
 on ``unreachable`` inside and linker-generated function called
 ``undefined:foo``.
 
+Linux
+~~~~~
+
+``-m wasm32linux`` and ``-m wasm64linux`` write programs and libraries for
+Linux. The kernel provides a shared memory and the function table, so the output
+imports both. It has no start function and no exports. Its first table slot
+initializes the memory and then, in a program with a fixed address, calls the
+entry point. It doesn't clear ``.bss``, because a program starts with a memory
+that reads as zero.
+
+With ``-shared`` or ``-pie``, the output takes part in dynamic linking as an ELF
+file does: it holds ELF's program headers and dynamic section, as data, and the
+custom section ``linux.dynamic`` leads to them.
+
+.. option:: --dynamic-linker=<path>
+
+  The loader that a ``-pie`` program asks for, in the custom section
+  ``linux.interp``.
+
+.. option:: --dynamic-list=<file>
+
+  Let other files replace the symbols in the list, ``{ symbol; ... };``. Without
+  it, a library calls the functions that it defines itself directly, unless they
+  are weak.
+
 Missing features
 ----------------
 

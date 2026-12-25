@@ -460,15 +460,18 @@ getOldNewOptionsExtra(opt::InputArgList &args, unsigned id) {
   return {oldDir, newDir, extraDir};
 }
 
+// Whether -m asks for output that Linux loads, as in wasm32linux.
+static bool isLinuxEmulation(opt::InputArgList &args) {
+  return args.getLastArgValue(OPT_m).ends_with("linux");
+}
+
 static StringRef getEntry(opt::InputArgList &args) {
   auto *arg = args.getLastArg(OPT_entry, OPT_no_entry);
   if (!arg) {
     if (args.hasArg(OPT_relocatable))
       return "";
-    if (args.hasArg(OPT_shared)) {
-      StringRef m = args.getLastArgValue(OPT_m);
-      return m.ends_with("linux") ? "" : "__wasm_call_ctors";
-    }
+    if (args.hasArg(OPT_shared))
+      return isLinuxEmulation(args) ? "" : "__wasm_call_ctors";
     return "_start";
   }
   if (arg->getOption().getID() == OPT_no_entry)
@@ -497,8 +500,7 @@ static UnresolvedPolicy getUnresolvedSymbolPolicy(opt::InputArgList &args) {
 
   // As usual on Linux, a library may use symbols that it doesn't name a file
   // for.
-  if (args.hasArg(OPT_shared) &&
-      args.getLastArgValue(OPT_m).ends_with("linux"))
+  if (args.hasArg(OPT_shared) && isLinuxEmulation(args))
     return UnresolvedPolicy::ImportDynamic;
 
   return errorOrWarn;
@@ -698,9 +700,9 @@ static void readConfigs(opt::InputArgList &args) {
       ctx.arg.is64 = s == "wasm64linux";
       // An object file has no system.
       ctx.arg.linuxOutput = !ctx.arg.relocatable;
-    }
-    else
+    } else {
       error("invalid target architecture: " + s);
+    }
   }
 
   // --threads= takes a positive integer and provides the default value for
@@ -749,11 +751,13 @@ static void readConfigs(opt::InputArgList &args) {
 // This function initialize such members. See Config.h for the details
 // of these values.
 static void setConfigs() {
+  // Signal handlers use the slots before as SIG_DFL, SIG_IGN and SIG_HOLD.
+  constexpr uint64_t linuxFirstSlot = 3;
+
   ctx.isPic = ctx.arg.pie || ctx.arg.shared;
 
   if (ctx.arg.linuxOutput) {
-    // Linux provides the memory and the function table. Slots 0 to 2 can't be
-    // functions: they are NULL or SIG_DFL, SIG_IGN and SIG_HOLD.
+    // Linux provides the memory and the function table.
     if (ctx.arg.exportTable || ctx.arg.memoryExport.has_value())
       error("output for Linux can't export its memory or table");
     if (ctx.arg.emitRelocs)
@@ -766,7 +770,7 @@ static void setConfigs() {
     if (!isLinuxDynamic())
       ctx.arg.exportDynamic = false;
     if (!ctx.isPic && !ctx.arg.tableBase)
-      ctx.arg.tableBase = 3;
+      ctx.arg.tableBase = linuxFirstSlot;
   }
 
   if (ctx.isPic) {
@@ -1027,8 +1031,9 @@ static void createSyntheticSymbols() {
     ctx.sym.tableBase->markLive();
   } else if (isLinuxDynamic()) {
     // The loader shares it with what it loads.
-    ctx.sym.stackPointer = createUndefinedGlobal(
-        stack_pointer_name, is64 ? &mutableGlobalTypeI64 : &mutableGlobalTypeI32);
+    ctx.sym.stackPointer =
+        createUndefinedGlobal(stack_pointer_name, is64 ? &mutableGlobalTypeI64
+                                                       : &mutableGlobalTypeI32);
     ctx.sym.stackPointer->markLive();
   } else {
     // For non-PIC code
@@ -1587,7 +1592,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // What this file defines goes before a library's own.
   for (const SharedFile *f : ctx.sharedFiles)
-    for (StringRef name : concat<const StringRef>(f->undefinedNames, f->definedNames))
+    for (StringRef name :
+         concat<const StringRef>(f->undefinedNames, f->definedNames))
       if (Symbol *sym = symtab->find(name))
         if (sym->isDefined() && !sym->isShared() && !sym->isHidden())
           sym->forceExport = true;

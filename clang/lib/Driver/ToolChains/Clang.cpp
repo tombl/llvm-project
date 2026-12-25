@@ -2415,8 +2415,8 @@ void Clang::AddLanaiTargetArgs(const ArgList &Args,
 
 void Clang::AddWebAssemblyTargetArgs(const ArgList &Args,
                                      ArgStringList &CmdArgs) const {
-  // Default to "hidden" visibility, except on Linux, where shared libraries work
-  // as usual.
+  // Default to "hidden" visibility, except on Linux, where shared libraries
+  // work as usual.
   const llvm::Triple &Triple = getToolChain().getTriple();
   if ((!Triple.isOSLinux() || Triple.isWALI()) &&
       !Args.hasArg(options::OPT_fvisibility_EQ,

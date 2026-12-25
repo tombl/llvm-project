@@ -255,8 +255,7 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   if (WantsCooperativeMultithreading(ToolChain.getTriple(), Args))
     CmdArgs.push_back("--cooperative-threading");
 
-  if (!LinuxABI &&
-      WantsSharedMemory(ToolChain.getTriple(), Args))
+  if (!LinuxABI && WantsSharedMemory(ToolChain.getTriple(), Args))
     CmdArgs.push_back("--shared-memory");
 
   if (!NoRuntime &&
@@ -280,8 +279,8 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   // Don't use wasm-opt by default on `wasip2` as it doesn't have support for
   // components at this time. Retain the historical default otherwise, though,
   // of running `wasm-opt` by default.
-  // Nor on a shared library or a dynamic program for Linux: like an ELF file, it
-  // holds offsets of its own parts, which wasm-opt would move.
+  // Nor on a shared library or a dynamic program for Linux: like an ELF file,
+  // it holds offsets of its own parts, which wasm-opt would move.
   bool WasmOptDefault = !TargetBuildsComponents(ToolChain.getTriple()) &&
                         !LinuxShared && !LinuxPIE;
   bool RunWasmOpt = Args.hasFlag(options::OPT_wasm_opt,
