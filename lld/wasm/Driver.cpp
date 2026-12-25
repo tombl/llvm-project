@@ -1293,8 +1293,10 @@ static void splitSections() {
 }
 
 static bool isKnownZFlag(StringRef s) {
-  // For now, we only support a very limited set of -z flags
-  return s.starts_with("stack-size=") || s.starts_with("muldefs");
+  // For now, we only support a very limited set of -z flags. Linear memory is
+  // never executable, so noexecstack has no effect.
+  return s.starts_with("stack-size=") || s.starts_with("muldefs") ||
+         s == "noexecstack";
 }
 
 // Report a warning for an unknown -z option.
