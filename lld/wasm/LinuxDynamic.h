@@ -16,8 +16,9 @@
 // a global or an import.
 //
 //  - The file starts with a custom section, "linux.dynamic", after
-//    "linux.interp" in a program. It holds an ELF header, whose offsets are offsets in the wasm file. The header leads to
-//    the program headers, in the data, and those to all the rest.
+//    "linux.interp" in a program. It holds an ELF header, whose offsets are
+//    offsets in the wasm file. The header leads to the program headers, in the
+//    data, and those to all the rest.
 //  - PT_LOAD gives the place of a data segment. PT_WASM_TABLE gives the slots
 //    of the function table that the file needs. The first slot holds a function
 //    that fills the memory; in a program with a fixed address it then goes on

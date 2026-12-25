@@ -1546,10 +1546,10 @@ void Writer::createInitMemoryFunction() {
   createFunction(ctx.sym.initMemory, bodyContent);
 }
 
-// Linux starts a program at its first slot, once, and a loader calls a library's
-// first slot, once. That initializes the memory. A program then goes on to its
-// entry point, but a program without a fixed address has to wait for the loader
-// to relocate it. The memory is zero before.
+// Linux starts a program at its first slot, once, and a loader calls a
+// library's first slot, once. That initializes the memory. A program then goes
+// on to its entry point, but a program without a fixed address has to wait for
+// the loader to relocate it. The memory is zero before.
 void Writer::createLinuxStartFunction() {
   bool is64 = ctx.arg.is64.value_or(false);
   std::string bodyContent;

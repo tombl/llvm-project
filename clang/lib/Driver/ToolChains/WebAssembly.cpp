@@ -239,12 +239,13 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
                            !LinuxShared && !HasInput("-shared") &&
                            !HasInput("--shared") && !HasInput("-pie") &&
                            !HasInput("--pie");
+  // Emit defaults before user inputs so that explicit options win. A library
+  // must accept the memory of any program. The main stack of a dynamic program
+  // is its loader's.
+  if ((LinuxStatic || LinuxPIE) && !HasInput("--no-growable-memory"))
+    CmdArgs.push_back(
+        Args.MakeArgString("--max-memory=" + Twine(LinuxMaxMemory)));
   if (LinuxStatic) {
-    // Emit defaults before user inputs so that explicit options win. The memory
-    // and the main stack of a dynamic program are its loader's.
-    if (!HasInput("--no-growable-memory"))
-      CmdArgs.push_back(
-          Args.MakeArgString("--max-memory=" + Twine(LinuxMaxMemory)));
     CmdArgs.push_back("-z");
     CmdArgs.push_back(
         Args.MakeArgString("stack-size=" + Twine(LinuxStackSize)));
@@ -254,8 +255,7 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   if (WantsCooperativeMultithreading(ToolChain.getTriple(), Args))
     CmdArgs.push_back("--cooperative-threading");
 
-  if (!LinuxABI &&
-      WantsSharedMemory(ToolChain.getTriple(), Args))
+  if (!LinuxABI && WantsSharedMemory(ToolChain.getTriple(), Args))
     CmdArgs.push_back("--shared-memory");
 
   if (!NoRuntime &&
@@ -279,8 +279,8 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   // Don't use wasm-opt by default on `wasip2` as it doesn't have support for
   // components at this time. Retain the historical default otherwise, though,
   // of running `wasm-opt` by default.
-  // Nor on a shared library or a dynamic program for Linux: like an ELF file, it
-  // holds offsets of its own parts, which wasm-opt would move.
+  // Nor on a shared library or a dynamic program for Linux: like an ELF file,
+  // it holds offsets of its own parts, which wasm-opt would move.
   bool WasmOptDefault = !TargetBuildsComponents(ToolChain.getTriple()) &&
                         !LinuxShared && !LinuxPIE;
   bool RunWasmOpt = Args.hasFlag(options::OPT_wasm_opt,

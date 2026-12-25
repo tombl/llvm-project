@@ -57,7 +57,8 @@
 // PIE: wasm-ld
 // PIE-SAME: "-m" "wasm32linux"
 // PIE-SAME: Scrt1.o" "-pie" "--export-dynamic" "-dynamic-linker" "/lib/ld-musl-wasm32.so.1"
-// PIE-NOT: {{--max-memory|stack-size}}
+// PIE-SAME: "--max-memory=268435456"
+// PIE-NOT: stack-size
 // PIE-SAME: "-lc"
 // RUN: %clang -### --target=wasm32-unknown-linux-musl -pie -static %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=EXE %s

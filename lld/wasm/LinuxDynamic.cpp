@@ -21,7 +21,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/BinaryFormat/ELF.h"
-#include "llvm/Object/ELFTypes.h"
+#include "llvm/Object/ELF.h"
 #include "llvm/Support/Path.h"
 
 using namespace llvm;
@@ -35,10 +35,7 @@ namespace lld::wasm {
 // ELF has no number for WebAssembly. This one is in wide use for it.
 static constexpr uint16_t EM_WASM = 0x4157;
 
-static constexpr uint8_t OPCODE_CALL_INDIRECT = 0x11;
-static constexpr uint8_t OPCODE_I32_LOAD = 0x28;
-static constexpr uint8_t OPCODE_I64_LOAD = 0x29;
-static constexpr uint8_t OPCODE_I32_WRAP_I64 = 0xa7;
+static constexpr StringLiteral dynamicSectionName = "linux.dynamic";
 
 // The slots of the function table that the file needs.
 static constexpr uint32_t PT_WASM_TABLE = 0x6d736177;
@@ -91,7 +88,7 @@ public:
 class LinuxDynamicSection : public SyntheticSection {
 public:
   LinuxDynamicSection()
-      : SyntheticSection(WASM_SEC_CUSTOM, "linux.dynamic") {}
+      : SyntheticSection(WASM_SEC_CUSTOM, dynamicSectionName.str()) {}
   bool isNeeded() const override { return true; }
   void writeBody() override;
 };
@@ -233,8 +230,8 @@ void addAddressStub(Symbol *sym) {
   if (state->addressStubs.count(sym))
     return;
   Stub stub{StubKind::Address,
-            createStub(sym, sym->isTLS() || sym == ctx.sym.tlsBase ? "@tls"
-                                                                   : "@got",
+            createStub(sym,
+                       sym->isTLS() || sym == ctx.sym.tlsBase ? "@tls" : "@got",
                        *addressSignature())};
 
   if (sym == ctx.sym.tlsBase || sym->isTLS()) {
@@ -327,15 +324,15 @@ static void writeLoadCell(raw_ostream &os, int cell) {
   } else {
     writePtrConst(os, cellVA(cell), is64(), "cell");
   }
-  writeU8(os, is64() ? OPCODE_I64_LOAD : OPCODE_I32_LOAD, "load");
+  writeU8(os, is64() ? WASM_OPCODE_I64_LOAD : WASM_OPCODE_I32_LOAD, "load");
   writeMemArg(os, is64() ? 3 : 2, offset);
 }
 
 static void writeCallCell(raw_ostream &os, int cell, const WasmSignature &sig) {
   writeLoadCell(os, cell);
   if (is64())
-    writeU8(os, OPCODE_I32_WRAP_I64, "wrap");
-  writeU8(os, OPCODE_CALL_INDIRECT, "call_indirect");
+    writeU8(os, WASM_OPCODE_I32_WRAP_I64, "wrap");
+  writeU8(os, WASM_OPCODE_CALL_INDIRECT, "call_indirect");
   writeUleb128(os, out.typeSec->registerType(sig), "type index");
   writeUleb128(os, ctx.sym.indirectFunctionTable->getTableNumber(), "table");
 }
@@ -435,13 +432,6 @@ static bool isDataAddress(const WasmRelocation &rel) {
   }
 }
 
-static uint32_t hashGnu(StringRef name) {
-  uint32_t h = 5381;
-  for (uint8_t c : name)
-    h = h * 33 + c;
-  return h;
-}
-
 static uint32_t numBuckets(size_t numHashed) {
   return std::max<size_t>(numHashed / 4, 1);
 }
@@ -450,9 +440,9 @@ static uint32_t numBuckets(size_t numHashed) {
 static Reloc dataReloc(const State::DataReloc &r) {
   const Symbol *sym = r.chunk->file->getSymbol(*r.rel);
   // Of thread-local storage, the loader relocates the initial contents.
-  uint64_t offset = r.chunk->outputSeg->startVA +
-                    r.chunk->getChunkOffset(r.rel->Offset -
-                                            r.chunk->getInputSectionOffset());
+  uint64_t offset =
+      r.chunk->outputSeg->startVA +
+      r.chunk->getChunkOffset(r.rel->Offset - r.chunk->getInputSectionOffset());
   if (isPreemptible(sym))
     return {offset, R_LINUX_ADDR, sym, r.rel->Addend};
   int64_t value = r.chunk->file->calcNewValue(*r.rel, 0, r.chunk);
@@ -513,7 +503,8 @@ static uint64_t fileOffset(const OutputSegment *seg) {
   return 0;
 }
 
-template <class ELFT> typename ELFT::Sym Builder<ELFT>::symbol(const Symbol *sym) {
+template <class ELFT>
+typename ELFT::Sym Builder<ELFT>::symbol(const Symbol *sym) {
   Elf_Sym s{};
   s.st_name = str(sym->getName());
   uint8_t type = isa<FunctionSymbol>(sym) ? STT_FUNC
@@ -565,8 +556,8 @@ Builder<ELFT>::programHeaders(uint64_t phdrVA, uint64_t dynVA,
     uint32_t flags =
         seg->name.starts_with(".rodata") ? PF_R : uint32_t(PF_R | PF_W);
     if (size || seg == state->segment)
-      addPhdr(PT_LOAD, flags, offset, seg->startVA, seg->isBss ? 0 : size,
-              size, uint64_t{1} << seg->alignment);
+      addPhdr(PT_LOAD, flags, offset, seg->startVA, seg->isBss ? 0 : size, size,
+              uint64_t{1} << seg->alignment);
     if (seg->isTLS())
       addPhdr(PT_TLS, PF_R, offset, seg->startVA, size, size,
               uint64_t{1} << seg->alignment);
@@ -598,9 +589,8 @@ template <class ELFT> void Builder<ELFT>::hashTable() {
     word |= uintX_t(1) << ((h >> shift) % wordBits);
     if (!bucket[h % buckets])
       bucket[h % buckets] = first + i;
-    bool isLast =
-        i + 1 == defined.size() ||
-        hashGnu(defined[i + 1]->getName()) % buckets != h % buckets;
+    bool isLast = i + 1 == defined.size() ||
+                  hashGnu(defined[i + 1]->getName()) % buckets != h % buckets;
     chain.push_back((h & ~1u) | isLast);
   }
 
@@ -668,7 +658,8 @@ template <class ELFT> SmallVector<uint8_t, 0> Builder<ELFT>::run() {
   if (!ctx.arg.soName.empty())
     dyn.push_back({DT_SONAME, str(ctx.arg.soName)});
   if (!ctx.arg.rpath.empty())
-    dyn.push_back({DT_RUNPATH, str(saver().save(llvm::join(ctx.arg.rpath, ":")))});
+    dyn.push_back(
+        {DT_RUNPATH, str(saver().save(llvm::join(ctx.arg.rpath, ":")))});
   if (ctx.sym.callCtors->isLive() && ctx.sym.callCtors->hasTableIndex())
     dyn.push_back({DT_INIT, ctx.sym.callCtors->getTableIndex()});
   dyn.push_back({DT_GNU_HASH, hashVA});
@@ -833,7 +824,7 @@ static const WasmSection *findDynamicSection(const WasmObjectFile &obj) {
     const WasmSection &sec = obj.getWasmSection(ref);
     if (sec.Type != WASM_SEC_CUSTOM)
       break;
-    if (sec.Name == "linux.dynamic")
+    if (sec.Name == dynamicSectionName)
       return &sec;
   }
   return nullptr;
@@ -942,7 +933,8 @@ template <class ELFT> static void parse(SharedFile *file) {
   for (const Elf_Sym &sym : ArrayRef(syms).drop_front(first)) {
     StringRef name = str(sym.st_name);
     file->definedNames.push_back(name);
-    uint32_t flags = sym.getBinding() == STB_WEAK ? WASM_SYMBOL_BINDING_WEAK : 0;
+    uint32_t flags =
+        sym.getBinding() == STB_WEAK ? WASM_SYMBOL_BINDING_WEAK : 0;
     Symbol *s;
     if (sym.getType() == STT_FUNC) {
       uint64_t index = sym.st_value - firstSlot;

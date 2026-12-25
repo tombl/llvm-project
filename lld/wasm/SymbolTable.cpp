@@ -10,6 +10,7 @@
 #include "Config.h"
 #include "InputChunks.h"
 #include "InputElement.h"
+#include "LinuxDynamic.h"
 #include "WriterUtils.h"
 #include "lld/Common/CommonLinkerContext.h"
 #include <optional>
@@ -461,6 +462,14 @@ Symbol *SymbolTable::addSharedFunction(StringRef name, uint32_t flags,
     checkSig = ud->isCalledDirectly;
 
   if (checkSig && !signatureMatches(existingFunction, sig)) {
+    if (isLinuxDynamic()) {
+      // As for a function that this link defines.
+      Symbol *variant;
+      getFunctionVariant(s, sig, file, &variant);
+      replaceSym(variant);
+      replace(name, variant);
+      return variant;
+    }
     if (ctx.arg.shlibSigCheck) {
       reportFunctionSignatureMismatch(name, existingFunction, sig, file);
     } else {
@@ -740,7 +749,7 @@ Symbol *SymbolTable::addUndefinedFunction(StringRef name,
       existingFunction->signature = sig;
     auto *existingUndefined = dyn_cast<UndefinedFunction>(existingFunction);
     if (isCalledDirectly && !signatureMatches(existingFunction, sig)) {
-      if (existingFunction->isShared()) {
+      if (existingFunction->isShared() && !isLinuxDynamic()) {
         // Special handling for when the existing function is a shared symbol
         if (ctx.arg.shlibSigCheck) {
           reportFunctionSignatureMismatch(name, existingFunction, sig, file);
@@ -1134,13 +1143,15 @@ void SymbolTable::handleSymbolVariants() {
     }
 #endif
 
-    // Find the one definition.
-    DefinedFunction *defined = nullptr;
+    // Find the one definition, here or else in a shared library.
+    FunctionSymbol *defined = nullptr;
     for (auto *symbol : variants) {
       if (auto f = dyn_cast<DefinedFunction>(symbol)) {
         defined = f;
         break;
       }
+      if (symbol->isShared())
+        defined = cast<FunctionSymbol>(symbol);
     }
 
     // If there are no definitions, and the undefined symbols disagree on
