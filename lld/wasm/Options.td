@@ -326,6 +326,13 @@ def thinlto_prefix_replace_eq: JJ<"thinlto-prefix-replace=">;
 def lto_debug_pass_manager: FF<"lto-debug-pass-manager">,
   HelpText<"Debug new pass manager">;
 
+// Ignored. GNU linkers need these around archives that refer to each other, and
+// build systems such as Meson always pass them. We resolve archives in any order.
+def: F<"end-group">;
+def: F<"start-group">;
+def: Flag<["-"], "(">;
+def: Flag<["-"], ")">;
+
 // Legacy experimental PIC flag. Remove this at some point in the future.
 def experimental_pic: FF<"experimental-pic">,
   HelpText<"Legacy enable Experimental PIC flag; ignored">;
