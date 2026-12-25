@@ -31,6 +31,7 @@ class BitcodeFile;
 class InputTable;
 class InputGlobal;
 class InputFunction;
+class LinkerScript;
 class Symbol;
 class DefinedData;
 class GlobalSymbol;
@@ -267,6 +268,9 @@ struct Ctx {
     UndefinedFunction *getTLSBase;
   };
   WasmSym sym;
+
+  // The linker script, if -T gives one.
+  LinkerScript *script = nullptr;
 
   // True if we are creating position-independent code.
   bool isPic = false;

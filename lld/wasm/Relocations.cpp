@@ -99,6 +99,12 @@ void scanRelocations(InputChunk *chunk) {
     // Other relocation types all have a corresponding symbol
     Symbol *sym = file->getSymbols()[reloc.Index];
 
+    if (ctx.script && sym->isDiscarded() && !isa<InputSection>(chunk)) {
+      error(toString(chunk) + ": refers to `" + toString(*sym) +
+            "`, which the linker script discards");
+      continue;
+    }
+
     switch (reloc.Type) {
     case R_WASM_TABLE_INDEX_I32:
     case R_WASM_TABLE_INDEX_I64:

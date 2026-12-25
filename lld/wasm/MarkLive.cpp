@@ -22,6 +22,7 @@
 #include "Config.h"
 #include "InputChunks.h"
 #include "InputElement.h"
+#include "LinkerScript.h"
 #include "SymbolTable.h"
 #include "Symbols.h"
 
@@ -54,6 +55,9 @@ private:
 
 void MarkLive::enqueue(Symbol *sym) {
   if (!sym || sym->isLive())
+    return;
+  // scanRelocations() reports references to what a linker script discards.
+  if (ctx.script && sym->isDiscarded())
     return;
   LLVM_DEBUG(dbgs() << "markLive: " << sym->getName() << "\n");
 
@@ -100,7 +104,7 @@ void MarkLive::enqueueInitFunctions(const ObjFile *obj) {
 // usually used to retain segments without having symbol table entry.
 void MarkLive::enqueueRetainedSegments(const ObjFile *file) {
   for (InputChunk *chunk : file->segments)
-    if (chunk->isRetained())
+    if (chunk->isRetained() && !(ctx.script && chunk->discarded))
       enqueue(chunk);
 }
 
@@ -139,6 +143,15 @@ void MarkLive::run() {
     if (sym)
       if (InputChunk *c = sym->getChunk())
         enqueue(c);
+
+  if (ctx.script) {
+    for (const ScriptCommand &cmd : ctx.script->commands)
+      if (cmd.keep)
+        for (InputChunk *chunk : cmd.chunks)
+          enqueue(chunk);
+    for (const auto &ref : ctx.script->referencedSymbols)
+      enqueue(symtab->find(ref.first));
+  }
 
   mark();
 

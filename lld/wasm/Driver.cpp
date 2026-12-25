@@ -10,6 +10,7 @@
 #include "Config.h"
 #include "InputChunks.h"
 #include "InputElement.h"
+#include "LinkerScript.h"
 #include "MarkLive.h"
 #include "SymbolTable.h"
 #include "Writer.h"
@@ -70,6 +71,7 @@ void Ctx::reset() {
   legacyFunctionTable = false;
   emitBssSegments = false;
   sym = WasmSym{};
+  script = nullptr;
 }
 
 namespace {
@@ -812,6 +814,13 @@ static void checkOptions(opt::InputArgList &args) {
     warn("-Bsymbolic is only meaningful when combined with -shared");
   }
 
+  if (args.hasArg(OPT_script)) {
+    if (ctx.arg.relocatable)
+      error("-r and --script may not be used together");
+    if (ctx.isPic)
+      error("--script may not be used with -shared/-pie");
+  }
+
   if (ctx.isPic) {
     if (ctx.arg.globalBase)
       error("--global-base may not be used with -shared/-pie");
@@ -1015,6 +1024,8 @@ static void createOptionalSymbols() {
 
   if (!ctx.arg.shared) {
     ctx.sym.dataEnd = symtab->addOptionalDataSymbol("__data_end");
+  }
+  if (!ctx.arg.shared && !ctx.script) {
     ctx.sym.rodataStart = symtab->addOptionalDataSymbol("__rodata_start");
     ctx.sym.rodataEnd = symtab->addOptionalDataSymbol("__rodata_end");
   }
@@ -1382,6 +1393,15 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
     ctx.arg.requiredExports.push_back(arg->getValue());
   }
 
+  for (auto *arg : args.filtered(OPT_script)) {
+    if (!ctx.script)
+      ctx.script = make<LinkerScript>();
+    if (std::optional<MemoryBufferRef> mb = readFile(arg->getValue()))
+      ctx.script->read(*mb);
+  }
+  if (errorCount())
+    return;
+
   createSyntheticSymbols();
 
   // Add all files to the symbol table. This will add almost all
@@ -1394,6 +1414,11 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   // Handle the `--undefined <sym>` options.
   for (auto *arg : args.filtered(OPT_undefined))
     handleUndefined(arg->getValue(), "<internal>");
+
+  // Expressions in a linker script can refer to symbols in archives.
+  if (ctx.script)
+    for (const auto &ref : ctx.script->referencedSymbols)
+      handleUndefined(ref.first, "--script");
 
   // Handle the `--export <sym>` options
   // This works like --undefined but also exports the symbol if its found
@@ -1479,6 +1504,10 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   if (ctx.arg.thinLTOIndexOnly)
     return;
 
+  if (ctx.script) {
+    ctx.script->matchInputs();
+    ctx.script->declareSymbols();
+  }
   createOptionalSymbols();
 
   // Resolve any variant symbols that were created due to signature
