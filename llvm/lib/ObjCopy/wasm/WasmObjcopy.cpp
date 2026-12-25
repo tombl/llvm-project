@@ -25,9 +25,12 @@ static bool isDebugSection(const Section &Sec) {
   return Sec.Name.starts_with(".debug") || Sec.Name.starts_with("reloc..debug");
 }
 
-static bool isEngineInterpretedSection(const Section &Sec) {
+// Sections that running the module needs, in an engine or in Linux, whose
+// loader finds a library's or a program's tables through "linux.dynamic".
+static bool isRuntimeSection(const Section &Sec) {
   return Sec.SectionType != llvm::wasm::WASM_SEC_CUSTOM ||
-         Sec.Name.starts_with("metadata.code.");
+         Sec.Name.starts_with("metadata.code.") ||
+         Sec.Name == "linux.dynamic" || Sec.Name == "linux.interp";
 }
 
 static Error dumpSectionToFile(StringRef SecName, StringRef Filename,
@@ -68,7 +71,7 @@ static void removeSections(const CommonConfig &Config, Object &Obj) {
 
   if (Config.StripAll) {
     RemovePred = [RemovePred](const Section &Sec) {
-      return RemovePred(Sec) || !isEngineInterpretedSection(Sec);
+      return RemovePred(Sec) || !isRuntimeSection(Sec);
     };
   }
 

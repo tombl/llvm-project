@@ -1,11 +1,16 @@
 ## Test that --strip-all removes debug, linking, and producers sections, and
-## unknown-custom sections, but not known or metadata.code. custom sections.
+## unknown-custom sections, but not known or metadata.code. custom sections, or
+## those that Linux loads a program or library with.
 # RUN: yaml2obj %s -o %t
 # RUN: llvm-objcopy --strip-all %t %t2
 # RUN: obj2yaml %t2 | FileCheck --implicit-check-not=Type: %s
 
 # CHECK:      Sections:
-# CHECK-NEXT:   - Type: TYPE
+# CHECK-NEXT:   - Type: CUSTOM
+# CHECK-NEXT:        Name: linux.interp
+# CHECK:        - Type: CUSTOM
+# CHECK-NEXT:        Name: linux.dynamic
+# CHECK:        - Type: TYPE
 # CHECK:        - Type: CUSTOM
 # CHECK-NEXT:        Name: .objcopy.removed
 # CHECK:        - Type: CUSTOM
@@ -21,6 +26,12 @@
 FileHeader:
   Version: 0x00000001
 Sections:
+  - Type: CUSTOM
+    Name: linux.interp
+    Payload: 2F6C
+  - Type: CUSTOM
+    Name: linux.dynamic
+    Payload: 7F45
   - Type: TYPE
     Signatures:
       - Index: 0
