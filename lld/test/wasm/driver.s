@@ -40,3 +40,6 @@ _start:
 ## stack-size without an = is also an error
 # RUN: not wasm-ld %t.o -z stack-size 2>&1 | FileCheck -check-prefix=ERR11 %s
 # ERR11: unknown -z value: stack-size
+
+## Linear memory is never executable.
+# RUN: wasm-ld %t.o --no-entry --fatal-warnings -z noexecstack -o /dev/null
