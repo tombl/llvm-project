@@ -13,11 +13,13 @@
 #include "clang/Driver/Compilation.h"
 #include "clang/Driver/Driver.h"
 #include "clang/Options/Options.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Config/llvm-config.h" // for LLVM_VERSION_STRING
 #include "llvm/Option/ArgList.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/VirtualFileSystem.h"
+#include <utility>
 
 using namespace clang::driver;
 using namespace clang::driver::tools;
@@ -75,6 +77,21 @@ static bool TargetBuildsComponents(const llvm::Triple &TargetTriple) {
   return TargetTriple.isOSWASI() && TargetTriple.getOSName() != "wasip1" &&
          TargetTriple.getOSName() != "wasi";
 }
+
+// WALI also uses a Linux triple, but has a different process ABI.
+static bool usesLinuxABI(const llvm::Triple &Triple) {
+  return Triple.isOSLinux() && !Triple.isWALI();
+}
+
+// The most memory a Linux program can grow to, unless its link says otherwise.
+// Shared memory has to declare a maximum, and without one the linker allows no
+// growth at all. Some engines reserve the whole maximum for every process, from
+// a limited address space, so this isn't the 4 GiB that wasm32 could address.
+static constexpr uint64_t LinuxMaxMemory = 256 * 1024 * 1024;
+
+// The usual size of the main thread's stack on Linux. The linker's 64 KiB is
+// too small for ordinary programs.
+static constexpr uint64_t LinuxStackSize = 8 * 1024 * 1024;
 
 static bool WantsPthread(const llvm::Triple &Triple, const ArgList &Args) {
   bool WantsPthread =
@@ -135,43 +152,54 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
 
   ToolChain.AddFilePathLibArgs(Args, CmdArgs);
 
+  const bool LinuxABI = usesLinuxABI(ToolChain.getTriple());
+  // Like other Linux drivers, clang -r combines objects without adding a
+  // runtime. Forwarding -Wl,-r leaves library selection to the driver, so
+  // a caller can collect the static archive closure in a partial link.
+  const bool NoRuntime = LinuxABI && Args.hasArg(options::OPT_r);
+
   bool IsCommand = true;
   const char *Crt1;
   const char *Entry = nullptr;
 
-  // When -shared is specified, use the reactor exec model unless
-  // specified otherwise.
-  if (Args.hasArg(options::OPT_shared))
-    IsCommand = false;
-
-  if (const Arg *A = Args.getLastArg(options::OPT_mexec_model_EQ)) {
-    StringRef CM = A->getValue();
-    if (CM == "command") {
-      IsCommand = true;
-    } else if (CM == "reactor") {
+  if (LinuxABI) {
+    Crt1 = "crt1.o";
+  } else {
+    // When -shared is specified, use the reactor exec model unless
+    // specified otherwise.
+    if (Args.hasArg(options::OPT_shared))
       IsCommand = false;
+
+    if (const Arg *A = Args.getLastArg(options::OPT_mexec_model_EQ)) {
+      StringRef CM = A->getValue();
+      if (CM == "command") {
+        IsCommand = true;
+      } else if (CM == "reactor") {
+        IsCommand = false;
+      } else {
+        ToolChain.getDriver().Diag(diag::err_drv_invalid_argument_to_option)
+            << CM << A->getOption().getName();
+      }
+    }
+
+    if (IsCommand) {
+      // If crt1-command.o exists, it supports new-style commands, so use it.
+      // Otherwise, use the old crt1.o. This is a temporary transition measure.
+      // Once WASI libc no longer needs to support LLVM versions which lack
+      // support for new-style command, it can make crt1.o the same as
+      // crt1-command.o. And once LLVM no longer needs to support WASI libc
+      // versions before that, it can switch to using crt1-command.o.
+      Crt1 = "crt1.o";
+      if (ToolChain.GetFilePath("crt1-command.o") != "crt1-command.o")
+        Crt1 = "crt1-command.o";
     } else {
-      ToolChain.getDriver().Diag(diag::err_drv_invalid_argument_to_option)
-          << CM << A->getOption().getName();
+      Crt1 = "crt1-reactor.o";
+      Entry = "_initialize";
     }
   }
 
-  if (IsCommand) {
-    // If crt1-command.o exists, it supports new-style commands, so use it.
-    // Otherwise, use the old crt1.o. This is a temporary transition measure.
-    // Once WASI libc no longer needs to support LLVM versions which lack
-    // support for new-style command, it can make crt1.o the same as
-    // crt1-command.o. And once LLVM no longer needs to support WASI libc
-    // versions before that, it can switch to using crt1-command.o.
-    Crt1 = "crt1.o";
-    if (ToolChain.GetFilePath("crt1-command.o") != "crt1-command.o")
-      Crt1 = "crt1-command.o";
-  } else {
-    Crt1 = "crt1-reactor.o";
-    Entry = "_initialize";
-  }
-
-  if (!Args.hasArg(options::OPT_nostdlib, options::OPT_nostartfiles))
+  if (!NoRuntime &&
+      !Args.hasArg(options::OPT_nostdlib, options::OPT_nostartfiles))
     CmdArgs.push_back(Args.MakeArgString(ToolChain.GetFilePath(Crt1)));
   if (Entry) {
     CmdArgs.push_back(Args.MakeArgString("--entry"));
@@ -181,15 +209,45 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   if (Args.hasArg(options::OPT_shared))
     CmdArgs.push_back(Args.MakeArgString("-shared"));
 
-  AddLinkerInputs(ToolChain, Inputs, Args, CmdArgs, JA);
+  ArgStringList LinkerInputs;
+  AddLinkerInputs(ToolChain, Inputs, Args, LinkerInputs, JA);
+  auto HasInput = [&](StringRef Flag) {
+    return llvm::is_contained(LinkerInputs, Flag);
+  };
+  const bool Relocatable =
+      LinuxABI &&
+      (HasInput("-r") || HasInput("-relocatable") || HasInput("--relocatable"));
+  const bool LinuxExecutable = LinuxABI && !Relocatable &&
+                               !Args.hasArg(options::OPT_shared) &&
+                               !HasInput("-shared") && !HasInput("--shared") &&
+                               !HasInput("-pie") && !HasInput("--pie");
+  if (LinuxExecutable) {
+    // Linux supplies the process memory and uses the exported function
+    // table for signal delivery. Slots 1 and 2 are SIG_IGN and SIG_HOLD.
+    // Emit defaults before user inputs so that explicit options win.
+    CmdArgs.push_back("--import-memory");
+    CmdArgs.push_back("--shared-memory");
+    if (!HasInput("--import-table"))
+      CmdArgs.push_back("--export-table");
+    CmdArgs.push_back("--table-base=3");
+    if (!HasInput("--no-growable-memory"))
+      CmdArgs.push_back(
+          Args.MakeArgString("--max-memory=" + Twine(LinuxMaxMemory)));
+    CmdArgs.push_back("-z");
+    CmdArgs.push_back(
+        Args.MakeArgString("stack-size=" + Twine(LinuxStackSize)));
+  }
+  llvm::append_range(CmdArgs, LinkerInputs);
 
   if (WantsCooperativeMultithreading(ToolChain.getTriple(), Args))
     CmdArgs.push_back("--cooperative-threading");
 
-  if (WantsSharedMemory(ToolChain.getTriple(), Args))
+  if (!LinuxExecutable && !Relocatable &&
+      WantsSharedMemory(ToolChain.getTriple(), Args))
     CmdArgs.push_back("--shared-memory");
 
-  if (!Args.hasArg(options::OPT_nostdlib, options::OPT_nodefaultlibs)) {
+  if (!NoRuntime &&
+      !Args.hasArg(options::OPT_nostdlib, options::OPT_nodefaultlibs)) {
     if (ToolChain.ShouldLinkCXXStdlib(Args))
       ToolChain.AddCXXStdlibLibArgs(Args, CmdArgs);
 
@@ -200,7 +258,8 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     AddRunTimeLibs(ToolChain, ToolChain.getDriver(), CmdArgs, Args);
   }
 
-  ToolChain.addProfileRTLibs(Args, CmdArgs);
+  if (!NoRuntime)
+    ToolChain.addProfileRTLibs(Args, CmdArgs);
 
   CmdArgs.push_back("-o");
   CmdArgs.push_back(Output.getFilename());
@@ -215,7 +274,8 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   // If wasm-opt is enabled and optimizations are happening look for the
   // `wasm-opt` program. If it's not found auto-disable it.
   std::string WasmOptPath;
-  if (RunWasmOpt && Args.getLastArg(options::OPT_O_Group)) {
+  // Optimizing a partial link would discard its relocation information.
+  if (RunWasmOpt && !Relocatable && Args.getLastArg(options::OPT_O_Group)) {
     WasmOptPath = ToolChain.GetProgramPath("wasm-opt");
     if (WasmOptPath == "wasm-opt") {
       WasmOptPath = {};
@@ -297,6 +357,12 @@ WebAssembly::WebAssembly(const Driver &D, const llvm::Triple &Triple,
     AppendLibDirAndLTODir(getFilePaths(), *this, Args,
                           TripleLibDir + "/" + GetCXXExceptionsDir(Args));
     AppendLibDirAndLTODir(getFilePaths(), *this, Args, TripleLibDir);
+    if (usesLinuxABI(getTriple())) {
+      AppendLibDirAndLTODir(getFilePaths(), *this, Args,
+                            SysRoot + "/usr/lib/" + MultiarchTriple);
+      getFilePaths().push_back(SysRoot + "/usr/lib");
+      getFilePaths().push_back(SysRoot + "/lib");
+    }
   }
 
   if (getTriple().getOS() == llvm::Triple::WASI) {
@@ -343,28 +409,29 @@ void WebAssembly::addClangTargetOptions(const ArgList &DriverArgs,
   // '-pthread' implies bulk-memory, mutable-globals, and sign-ext.
   // It also implies atomics, so long as we're not targeting a cooperative
   // threading environment.
-  if (WantsPthread(getTriple(), DriverArgs)) {
+  // Every Linux process imports shared memory, including single-threaded
+  // programs. Enable the same features that -pthread requires on other OSes.
+  const bool LinuxABI = usesLinuxABI(getTriple());
+  if (LinuxABI || WantsPthread(getTriple(), DriverArgs)) {
+    const std::string RequiredBy =
+        LinuxABI ? "--target=" + getTriple().str() : "-pthread";
     if (!WantsCooperativeMultithreading(getTriple(), DriverArgs) &&
         DriverArgs.hasFlag(options::OPT_mno_atomics, options::OPT_matomics,
                            false))
       getDriver().Diag(diag::err_drv_argument_not_allowed_with)
-          << "-pthread"
-          << "-mno-atomics";
+          << RequiredBy << "-mno-atomics";
     if (DriverArgs.hasFlag(options::OPT_mno_bulk_memory,
                            options::OPT_mbulk_memory, false))
       getDriver().Diag(diag::err_drv_argument_not_allowed_with)
-          << "-pthread"
-          << "-mno-bulk-memory";
+          << RequiredBy << "-mno-bulk-memory";
     if (DriverArgs.hasFlag(options::OPT_mno_mutable_globals,
                            options::OPT_mmutable_globals, false))
       getDriver().Diag(diag::err_drv_argument_not_allowed_with)
-          << "-pthread"
-          << "-mno-mutable-globals";
+          << RequiredBy << "-mno-mutable-globals";
     if (DriverArgs.hasFlag(options::OPT_mno_sign_ext, options::OPT_msign_ext,
                            false))
       getDriver().Diag(diag::err_drv_argument_not_allowed_with)
-          << "-pthread"
-          << "-mno-sign-ext";
+          << RequiredBy << "-mno-sign-ext";
     if (!WantsCooperativeMultithreading(getTriple(), DriverArgs)) {
       CC1Args.push_back("-target-feature");
       CC1Args.push_back("+atomics");
@@ -448,6 +515,12 @@ void WebAssembly::addClangTargetOptions(const ArgList &DriverArgs,
     CC1Args.push_back("-exception-model=wasm");
   };
 
+  // The backend lowers exceptions and setjmp/longjmp with Wasm EH for Linux.
+  if (LinuxABI) {
+    BanIncompatibleOptionsForWasmEHSjLj("--target=" + getTriple().str());
+    EnableFeaturesForWasmEHSjLj();
+  }
+
   if (DriverArgs.getLastArg(options::OPT_fwasm_exceptions)) {
     BanIncompatibleOptionsForWasmEHSjLj("-fwasm-exceptions");
     EnableFeaturesForWasmEHSjLj();
@@ -495,6 +568,16 @@ void WebAssembly::addClangTargetOptions(const ArgList &DriverArgs,
   }
 }
 
+void WebAssembly::addClangCC1ASTargetOptions(const ArgList &Args,
+                                             ArgStringList &CC1ASArgs) const {
+  // Accept the instructions that the compiler generates for Linux.
+  if (usesLinuxABI(getTriple()))
+    for (const char *Feature : {"+atomics", "+exception-handling"}) {
+      CC1ASArgs.push_back("-target-feature");
+      CC1ASArgs.push_back(Feature);
+    }
+}
+
 ToolChain::RuntimeLibType WebAssembly::GetDefaultRuntimeLibType() const {
   return ToolChain::RLT_CompilerRT;
 }
@@ -511,6 +594,7 @@ WebAssembly::GetCXXStdlibType(const ArgList &Args) const {
       getDriver().Diag(diag::err_drv_invalid_stdlib_name)
           << A->getAsString(Args);
   }
+  // libc++ is the only C++ library built for wasm, Linux included.
   return ToolChain::CST_Libcxx;
 }
 
@@ -521,10 +605,19 @@ void WebAssembly::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
 
   const Driver &D = getDriver();
 
-  if (!DriverArgs.hasArg(options::OPT_nobuiltininc)) {
-    SmallString<128> P(D.ResourceDir);
-    llvm::sys::path::append(P, "include");
-    addSystemInclude(DriverArgs, CC1Args, P);
+  const bool UseBuiltinIncludes =
+      !DriverArgs.hasArg(options::OPT_nobuiltininc);
+
+  SmallString<128> ResourceDirInclude(D.ResourceDir);
+  llvm::sys::path::append(ResourceDirInclude, "include");
+
+  // Only the native Linux/musl ABI needs its libc headers before the
+  // compiler's builtins. WALI keeps the standard WebAssembly search order.
+  const bool MuslHeadersFirst =
+      usesLinuxABI(getTriple()) && getTriple().isMusl();
+  if (UseBuiltinIncludes &&
+      (!MuslHeadersFirst || DriverArgs.hasArg(options::OPT_nostdlibinc))) {
+    addSystemInclude(DriverArgs, CC1Args, ResourceDirInclude);
   }
 
   if (DriverArgs.hasArg(options::OPT_nostdlibinc))
@@ -543,12 +636,24 @@ void WebAssembly::AddClangSystemIncludeArgs(const ArgList &DriverArgs,
     return;
   }
 
-  if (getTriple().getOS() != llvm::Triple::UnknownOS) {
-    const std::string MultiarchTriple =
-        getMultiarchTriple(D, getTriple(), D.SysRoot);
-    addSystemInclude(DriverArgs, CC1Args, D.SysRoot + "/include/" + MultiarchTriple);
-  }
+  const bool IsKnownOs = getTriple().getOS() != llvm::Triple::UnknownOS;
+  std::string MultiarchTriple;
+  if (IsKnownOs)
+    MultiarchTriple = getMultiarchTriple(D, getTriple(), D.SysRoot);
+
+  if (IsKnownOs)
+    addSystemInclude(DriverArgs, CC1Args,
+                     D.SysRoot + "/include/" + MultiarchTriple);
+  if (usesLinuxABI(getTriple()))
+    addSystemInclude(DriverArgs, CC1Args,
+                     D.SysRoot + "/usr/include/" + MultiarchTriple);
+
   addSystemInclude(DriverArgs, CC1Args, D.SysRoot + "/include");
+  if (usesLinuxABI(getTriple()))
+    addSystemInclude(DriverArgs, CC1Args, D.SysRoot + "/usr/include");
+
+  if (UseBuiltinIncludes && MuslHeadersFirst)
+    addSystemInclude(DriverArgs, CC1Args, ResourceDirInclude);
 }
 
 void WebAssembly::AddClangCXXStdlibIncludeArgs(const ArgList &DriverArgs,
@@ -610,12 +715,23 @@ void WebAssembly::addLibCxxIncludePaths(
     llvm::opt::ArgStringList &CC1Args) const {
   const Driver &D = getDriver();
   std::string SysRoot = computeSysRoot();
-  std::string LibPath = SysRoot + "/include";
+  auto MakeIncludeRoot = [&]() -> std::pair<std::string, std::string> {
+    std::string Primary = SysRoot + "/include";
+    if (usesLinuxABI(getTriple()))
+      return {SysRoot + "/usr/include", Primary};
+    return {Primary, Primary};
+  };
+  auto [PrimaryInclude, SecondaryInclude] = MakeIncludeRoot();
+  std::string LibPath = PrimaryInclude;
   const std::string MultiarchTriple =
       getMultiarchTriple(D, getTriple(), SysRoot);
   bool IsKnownOs = (getTriple().getOS() != llvm::Triple::UnknownOS);
 
   std::string Version = detectLibcxxVersion(LibPath);
+  if (Version.empty() && PrimaryInclude != SecondaryInclude) {
+    LibPath = SecondaryInclude;
+    Version = detectLibcxxVersion(LibPath);
+  }
   if (Version.empty())
     return;
 
@@ -632,6 +748,11 @@ void WebAssembly::addLibCxxIncludePaths(
 
   // Third add the generic one.
   addSystemInclude(DriverArgs, CC1Args, LibPath + "/c++/" + Version);
+  if (PrimaryInclude != SecondaryInclude && LibPath != PrimaryInclude) {
+    addSystemInclude(DriverArgs, CC1Args,
+                     PrimaryInclude + "/" + MultiarchTriple + "/c++/" + Version);
+    addSystemInclude(DriverArgs, CC1Args, PrimaryInclude + "/c++/" + Version);
+  }
 }
 
 void WebAssembly::addLibStdCXXIncludePaths(
@@ -643,7 +764,14 @@ void WebAssembly::addLibStdCXXIncludePaths(
   // to how we do it for libc++.
   const Driver &D = getDriver();
   std::string SysRoot = computeSysRoot();
-  std::string LibPath = SysRoot + "/include";
+  auto MakeIncludeRoot = [&]() -> std::pair<std::string, std::string> {
+    std::string Primary = SysRoot + "/include";
+    if (usesLinuxABI(getTriple()))
+      return {SysRoot + "/usr/include", Primary};
+    return {Primary, Primary};
+  };
+  auto [PrimaryInclude, SecondaryInclude] = MakeIncludeRoot();
+  std::string LibPath = PrimaryInclude;
   const std::string MultiarchTriple =
       getMultiarchTriple(D, getTriple(), SysRoot);
   bool IsKnownOs = (getTriple().getOS() != llvm::Triple::UnknownOS);
@@ -669,6 +797,29 @@ void WebAssembly::addLibStdCXXIncludePaths(
       Version = MaxVersion.Text;
   }
 
+  if (Version.empty() && PrimaryInclude != SecondaryInclude) {
+    LibPath = SecondaryInclude;
+    // repeat the search on the fallback location
+    {
+      std::error_code EC;
+      Generic_GCC::GCCVersion MaxVersion =
+          Generic_GCC::GCCVersion::Parse("0.0.0");
+      SmallString<128> Path(LibPath);
+      llvm::sys::path::append(Path, "c++");
+      for (llvm::vfs::directory_iterator LI = getVFS().dir_begin(Path, EC), LE;
+           !EC && LI != LE; LI = LI.increment(EC)) {
+        StringRef VersionText = llvm::sys::path::filename(LI->path());
+        if (VersionText[0] != 'v') {
+          auto ParsedVersion = Generic_GCC::GCCVersion::Parse(VersionText);
+          if (ParsedVersion > MaxVersion)
+            MaxVersion = ParsedVersion;
+        }
+      }
+      if (MaxVersion.Major > 0)
+        Version = MaxVersion.Text;
+    }
+  }
+
   if (Version.empty())
     return;
 
@@ -682,4 +833,15 @@ void WebAssembly::addLibStdCXXIncludePaths(
   addSystemInclude(DriverArgs, CC1Args, LibPath + "/c++/" + Version);
   // Third the backward one.
   addSystemInclude(DriverArgs, CC1Args, LibPath + "/c++/" + Version + "/backward");
+
+  if (PrimaryInclude != SecondaryInclude && LibPath != PrimaryInclude) {
+    if (IsKnownOs) {
+      addSystemInclude(DriverArgs, CC1Args,
+                       PrimaryInclude + "/c++/" + Version + "/" + MultiarchTriple);
+    }
+    addSystemInclude(DriverArgs, CC1Args,
+                     PrimaryInclude + "/c++/" + Version);
+    addSystemInclude(DriverArgs, CC1Args,
+                     PrimaryInclude + "/c++/" + Version + "/backward");
+  }
 }

@@ -368,9 +368,10 @@ void WebAssemblyDAGToDAGISel::Select(SDNode *Node) {
     case Intrinsic::wasm_catch: {
       int Tag = Node->getConstantOperandVal(2);
       SDValue SymNode = getTagSymNode(Tag, CurDAG);
-      unsigned CatchOpcode = WebAssembly::WasmUseLegacyEH
-                                 ? WebAssembly::CATCH_LEGACY
-                                 : WebAssembly::CATCH;
+      unsigned CatchOpcode =
+          static_cast<const WebAssemblyTargetMachine &>(TM).useLegacyWasmEH()
+              ? WebAssembly::CATCH_LEGACY
+              : WebAssembly::CATCH;
       MachineSDNode *Catch =
           CurDAG->getMachineNode(CatchOpcode, DL,
                                  {

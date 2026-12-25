@@ -32,6 +32,8 @@ class WebAssemblyLateEHPrepare final : public MachineFunctionPass {
     return "WebAssembly Late Prepare Exception";
   }
 
+  bool UseLegacyEH;
+
   bool runOnMachineFunction(MachineFunction &MF) override;
   bool removeUnreachableEHPads(MachineFunction &MF);
   void recordCatchRetBBs(MachineFunction &MF);
@@ -121,6 +123,8 @@ bool WebAssemblyLateEHPrepare::runOnMachineFunction(MachineFunction &MF) {
       ExceptionHandling::Wasm)
     return false;
 
+  UseLegacyEH = static_cast<const WebAssemblyTargetMachine &>(MF.getTarget())
+                    .useLegacyWasmEH();
   bool Changed = false;
   if (MF.getFunction().hasPersonalityFn()) {
     Changed |= removeUnreachableEHPads(MF);
@@ -128,7 +132,7 @@ bool WebAssemblyLateEHPrepare::runOnMachineFunction(MachineFunction &MF) {
     Changed |= hoistCatches(MF);
     Changed |= addCatchAlls(MF);
     Changed |= replaceFuncletReturns(MF);
-    if (!WebAssembly::WasmUseLegacyEH)
+    if (!UseLegacyEH)
       Changed |= addCatchRefsAndThrowRefs(MF);
   }
   Changed |= removeUnnecessaryUnreachables(MF);
@@ -217,9 +221,8 @@ bool WebAssemblyLateEHPrepare::addCatchAlls(MachineFunction &MF) {
     if (InsertPos == MBB.end() ||
         !WebAssembly::isCatch(InsertPos->getOpcode())) {
       Changed = true;
-      unsigned CatchAllOpcode = WebAssembly::WasmUseLegacyEH
-                                    ? WebAssembly::CATCH_ALL_LEGACY
-                                    : WebAssembly::CATCH_ALL;
+      unsigned CatchAllOpcode =
+          UseLegacyEH ? WebAssembly::CATCH_ALL_LEGACY : WebAssembly::CATCH_ALL;
       BuildMI(MBB, InsertPos,
               InsertPos == MBB.end() ? DebugLoc() : InsertPos->getDebugLoc(),
               TII.get(CatchAllOpcode));

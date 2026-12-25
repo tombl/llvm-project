@@ -34,6 +34,11 @@ class WebAssemblyTargetMachine final : public CodeGenTargetMachineImpl {
   std::unique_ptr<TargetLoweringObjectFile> TLOF;
   mutable StringMap<std::unique_ptr<WebAssemblySubtarget>> SubtargetMap;
   bool UsesMultivalueABI = false;
+  // The triple's exception handling and setjmp/longjmp lowering, unless an
+  // option says otherwise.
+  bool EnableWasmEH;
+  bool EnableWasmSjLj;
+  bool UseLegacyWasmEH;
 
 public:
   WebAssemblyTargetMachine(const Target &T, const Triple &TT, StringRef CPU,
@@ -74,6 +79,10 @@ public:
                                 SMRange &SourceRange) const override;
 
   bool usesMultivalueABI() const { return UsesMultivalueABI; }
+
+  bool enableWasmEH() const { return EnableWasmEH; }
+  bool enableWasmSjLj() const { return EnableWasmSjLj; }
+  bool useLegacyWasmEH() const { return UseLegacyWasmEH; }
 };
 
 } // end namespace llvm
