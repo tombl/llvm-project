@@ -38,6 +38,8 @@ public:
   virtual bool isNeeded() const { return true; }
   virtual size_t getSize() const = 0;
   virtual size_t getOffset() { return offset; }
+  // Where the contents start in the file.
+  size_t getDataOffset() const { return offset + header.size(); }
   virtual void writeTo(uint8_t *buf) = 0;
   virtual void finalizeContents() = 0;
   virtual uint32_t getNumRelocations() const { return 0; }

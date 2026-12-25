@@ -10,6 +10,7 @@
 #include "Config.h"
 #include "InputChunks.h"
 #include "InputElement.h"
+#include "LinuxDynamic.h"
 #include "MarkLive.h"
 #include "SymbolTable.h"
 #include "Writer.h"
@@ -464,8 +465,10 @@ static StringRef getEntry(opt::InputArgList &args) {
   if (!arg) {
     if (args.hasArg(OPT_relocatable))
       return "";
-    if (args.hasArg(OPT_shared))
-      return "__wasm_call_ctors";
+    if (args.hasArg(OPT_shared)) {
+      StringRef m = args.getLastArgValue(OPT_m);
+      return m.ends_with("linux") ? "" : "__wasm_call_ctors";
+    }
     return "_start";
   }
   if (arg->getOption().getID() == OPT_no_entry)
@@ -491,6 +494,12 @@ static UnresolvedPolicy getUnresolvedSymbolPolicy(opt::InputArgList &args) {
       return errorOrWarn;
     error("unknown --unresolved-symbols value: " + s);
   }
+
+  // As usual on Linux, a library may use symbols that it doesn't name a file
+  // for.
+  if (args.hasArg(OPT_shared) &&
+      args.getLastArgValue(OPT_m).ends_with("linux"))
+    return UnresolvedPolicy::ImportDynamic;
 
   return errorOrWarn;
 }
@@ -520,6 +529,25 @@ getBuildId(opt::InputArgList &args) {
   if (s != "none")
     error("unknown --build-id style: " + s);
   return {BuildIdKind::None, {}};
+}
+
+// Reads names from "{ name; name; };", which is all of a version script's
+// syntax that means anything here.
+static void readDynamicList(StringRef path) {
+  std::optional<MemoryBufferRef> buffer = readFile(path);
+  if (!buffer)
+    return;
+  StringRef body = buffer->getBuffer().trim();
+  if (!body.consume_front("{") || !body.consume_back(";") ||
+      !body.rtrim().consume_back("}")) {
+    error(path + ": expected { symbol; ... };");
+    return;
+  }
+  SmallVector<StringRef, 0> names;
+  body.rtrim().drop_back().split(names, ';');
+  for (StringRef name : names)
+    if (name = name.trim(); !name.empty())
+      ctx.arg.dynamicList.insert(name);
 }
 
 // Initializes Config members by the command line options.
@@ -579,6 +607,9 @@ static void readConfigs(opt::InputArgList &args) {
   ctx.arg.outputFile = args.getLastArgValue(OPT_o);
   ctx.arg.relocatable = args.hasArg(OPT_relocatable);
   ctx.arg.rpath = args::getStrings(args, OPT_rpath);
+  ctx.arg.dynamicLinker = args.getLastArgValue(OPT_dynamic_linker);
+  for (auto *arg : args.filtered(OPT_dynamic_list))
+    readDynamicList(arg->getValue());
   ctx.arg.gcSections =
       args.hasFlag(OPT_gc_sections, OPT_no_gc_sections, !ctx.arg.relocatable);
   for (auto *arg : args.filtered(OPT_keep_section))
@@ -663,6 +694,11 @@ static void readConfigs(opt::InputArgList &args) {
       ctx.arg.is64 = false;
     else if (s == "wasm64")
       ctx.arg.is64 = true;
+    else if (s == "wasm32linux" || s == "wasm64linux") {
+      ctx.arg.is64 = s == "wasm64linux";
+      // An object file has no system.
+      ctx.arg.linuxOutput = !ctx.arg.relocatable;
+    }
     else
       error("invalid target architecture: " + s);
   }
@@ -714,6 +750,24 @@ static void readConfigs(opt::InputArgList &args) {
 // of these values.
 static void setConfigs() {
   ctx.isPic = ctx.arg.pie || ctx.arg.shared;
+
+  if (ctx.arg.linuxOutput) {
+    // Linux provides the memory and the function table. Slots 0 to 2 can't be
+    // functions: they are NULL or SIG_DFL, SIG_IGN and SIG_HOLD.
+    if (ctx.arg.exportTable || ctx.arg.memoryExport.has_value())
+      error("output for Linux can't export its memory or table");
+    if (ctx.arg.emitRelocs)
+      error("--emit-relocs is not supported for Linux");
+    if (!ctx.arg.memoryImport.has_value())
+      ctx.arg.memoryImport = {defaultModule, memoryName};
+    ctx.arg.sharedMemory = true;
+    ctx.arg.importTable = true;
+    // A static program exports nothing, so don't keep symbols for that.
+    if (!isLinuxDynamic())
+      ctx.arg.exportDynamic = false;
+    if (!ctx.isPic && !ctx.arg.tableBase)
+      ctx.arg.tableBase = 3;
+  }
 
   if (ctx.isPic) {
     if (ctx.arg.exportTable)
@@ -971,13 +1025,23 @@ static void createSyntheticSymbols() {
     ctx.sym.tableBase = createUndefinedGlobal("__table_base", globalType);
     ctx.sym.memoryBase->markLive();
     ctx.sym.tableBase->markLive();
+  } else if (isLinuxDynamic()) {
+    // The loader shares it with what it loads.
+    ctx.sym.stackPointer = createUndefinedGlobal(
+        stack_pointer_name, is64 ? &mutableGlobalTypeI64 : &mutableGlobalTypeI32);
+    ctx.sym.stackPointer->markLive();
   } else {
     // For non-PIC code
     ctx.sym.stackPointer =
         createGlobalVariable(stack_pointer_name, !ctx.arg.libcallThreadContext);
   }
 
-  if (ctx.arg.isMultithreaded()) {
+  if (isLinuxDynamic()) {
+    // The thread pointer. Every file's thread-local storage has its own place
+    // relative to it.
+    ctx.sym.tlsBase = createUndefinedGlobal(
+        "__tls_base", is64 ? &mutableGlobalTypeI64 : &mutableGlobalTypeI32);
+  } else if (ctx.arg.isMultithreaded()) {
     // TLS symbols are all hidden/dso-local
     auto tls_base_name =
         ctx.arg.libcallThreadContext ? "__init_tls_base" : "__tls_base";
@@ -1027,6 +1091,21 @@ static void createOptionalSymbols() {
     ctx.sym.heapEnd = symtab->addOptionalDataSymbol("__heap_end");
     ctx.sym.memoryBase = createOptionalGlobal("__memory_base", false);
     ctx.sym.tableBase = createOptionalGlobal("__table_base", false);
+  }
+
+  if (isLinuxDynamic()) {
+    ctx.sym.dynamic = symtab->addOptionalDataSymbol("_DYNAMIC");
+    ctx.sym.ehdrStart = symtab->addOptionalDataSymbol("__ehdr_start");
+
+    // All that one process loads throws and catches with the same tags. Code
+    // with a fixed address defines its own.
+    for (StringRef name : {"__cpp_exception", "__c_longjmp"}) {
+      ctx.arg.allowUndefinedSymbols.insert(name);
+      if (auto *tag = dyn_cast_or_null<DefinedTag>(symtab->find(name)))
+        replaceSymbol<UndefinedTag>(tag, name, std::nullopt, std::nullopt,
+                                    WASM_SYMBOL_UNDEFINED, tag->getFile(),
+                                    tag->signature);
+    }
   }
 
   ctx.sym.firstPageEnd = symtab->addOptionalDataSymbol("__wasm_first_page_end");
@@ -1391,6 +1470,15 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
   if (errorCount())
     return;
 
+  // As in ELF, a library can use what this file or an archive defines.
+  for (const SharedFile *f : ctx.sharedFiles)
+    for (StringRef name : f->undefinedNames)
+      if (Symbol *sym = symtab->find(name)) {
+        sym->isUsedInRegularObj = true;
+        if (auto *lazySym = dyn_cast<LazySymbol>(sym))
+          lazySym->extract();
+      }
+
   // Handle the `--undefined <sym>` options.
   for (auto *arg : args.filtered(OPT_undefined))
     handleUndefined(arg->getValue(), "<internal>");
@@ -1497,6 +1585,13 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
       sym->forceExport = true;
   }
 
+  // What this file defines goes before a library's own.
+  for (const SharedFile *f : ctx.sharedFiles)
+    for (StringRef name : concat<const StringRef>(f->undefinedNames, f->definedNames))
+      if (Symbol *sym = symtab->find(name))
+        if (sym->isDefined() && !sym->isShared() && !sym->isHidden())
+          sym->forceExport = true;
+
   if (!ctx.arg.relocatable && !ctx.isPic) {
     // Add synthetic dummies for weak undefined functions.  Must happen
     // after LTO otherwise functions may not yet have signatures.
@@ -1521,7 +1616,7 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
 
   // Provide the indirect function table if needed.
   ctx.sym.indirectFunctionTable =
-      symtab->resolveIndirectFunctionTable(/*required =*/false);
+      symtab->resolveIndirectFunctionTable(/*required =*/ctx.arg.linuxOutput);
 
   if (errorCount())
     return;

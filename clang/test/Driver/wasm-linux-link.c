@@ -4,7 +4,8 @@
 // EXE-SAME: "+atomics"
 // EXE-SAME: "+bulk-memory"
 // EXE: wasm-ld
-// EXE-SAME: crt1.o" "--import-memory" "--shared-memory" "--import-table" "--table-base=3" "--max-memory=268435456" "-z" "stack-size=8388608"
+// EXE-SAME: "-m" "wasm32linux"
+// EXE-SAME: crt1.o" "--max-memory=268435456" "-z" "stack-size=8388608"
 // EXE-SAME: "-lc"
 
 // The caller's options come after the defaults, so they win.
@@ -27,9 +28,9 @@
 // RUN: %clangxx -### --target=wasm32-unknown-linux-musl -r -pthread %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=PARTIAL %s
 // PARTIAL: wasm-ld
-// PARTIAL-NOT: {{crt1.o|--import-memory|--shared-memory|--import-table|--table-base|--max-memory|stack-size}}
+// PARTIAL-NOT: {{crt1.o|--max-memory|stack-size}}
 // PARTIAL-SAME: "-r"
-// PARTIAL-NOT: {{-lc|-lpthread|clang_rt|--shared-memory}}
+// PARTIAL-NOT: {{-lc|-lpthread|clang_rt}}
 
 // A build system can still use the driver to select static libraries and
 // forward a relocatable link to wasm-ld.
@@ -39,12 +40,28 @@
 // RUN:   | FileCheck --check-prefix=FORWARD %s
 // FORWARD: wasm-ld
 // FORWARD-SAME: crt1.o"
-// FORWARD-NOT: {{--import-memory|--shared-memory|--import-table|--table-base|--max-memory|stack-size}}
+// FORWARD-NOT: {{--max-memory|stack-size}}
 // FORWARD-SAME: "{{-r|--relocatable}}"
 // FORWARD-SAME: "-lc"
 
+// Shared libraries and the programs that use them.
 // RUN: %clang -### --target=wasm32-unknown-linux-musl -shared %s 2>&1 \
-// RUN:   | FileCheck --check-prefix=OTHER %s
+// RUN:   | FileCheck --check-prefix=SHARED %s
+// SHARED: wasm-ld
+// SHARED-SAME: "-m" "wasm32linux"
+// SHARED-NOT: {{crt1.o|--max-memory|stack-size|dynamic-linker}}
+// SHARED-SAME: "-shared"
+// SHARED-SAME: "-lc"
+// RUN: %clang -### --target=wasm32-unknown-linux-musl -pie -rdynamic %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=PIE %s
+// PIE: wasm-ld
+// PIE-SAME: "-m" "wasm32linux"
+// PIE-SAME: Scrt1.o" "-pie" "--export-dynamic" "-dynamic-linker" "/lib/ld-musl-wasm32.so.1"
+// PIE-NOT: {{--max-memory|stack-size}}
+// PIE-SAME: "-lc"
+// RUN: %clang -### --target=wasm32-unknown-linux-musl -pie -static %s 2>&1 \
+// RUN:   | FileCheck --check-prefix=EXE %s
+
 // RUN: %clang -### --target=wasm32-linux-muslwali %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=OTHER %s
 // RUN: %clang -### --target=wasm32-wasip1 %s 2>&1 \
@@ -52,13 +69,8 @@
 // RUN: %clang -### --target=wasm32-unknown-unknown %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=OTHER %s
 // OTHER: wasm-ld
+// OTHER-SAME: "-m" "wasm32"
 // OTHER-NOT: {{--import-memory|--shared-memory|--import-table|--table-base|--max-memory|stack-size}}
-
-// RUN: %clang -### --target=wasm32-unknown-linux-musl -Wl,--export-table %s 2>&1 \
-// RUN:   | FileCheck --check-prefix=TABLE %s
-// TABLE: wasm-ld
-// TABLE-NOT: --import-table
-// TABLE-SAME: "--export-table"
 
 // RUN: %clang -### --target=wasm32-unknown-linux-musl --sysroot=/foo -fsyntax-only %s 2>&1 \
 // RUN:   | FileCheck --check-prefix=HEADERS %s

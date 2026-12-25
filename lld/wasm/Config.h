@@ -67,6 +67,9 @@ struct Config {
   llvm::StringSet<> keepSections;
   bool cooperativeThreading;
   bool libcallThreadContext;
+  // For Linux, which maps programs and libraries itself. Also see
+  // LinuxDynamic.h.
+  bool linuxOutput;
   std::optional<std::pair<llvm::StringRef, llvm::StringRef>> memoryImport;
   std::optional<llvm::StringRef> memoryExport;
   bool sharedMemory;
@@ -131,6 +134,8 @@ struct Config {
   std::vector<llvm::StringRef> requiredExports;
   llvm::SmallVector<llvm::StringRef, 0> searchPaths;
   llvm::SmallVector<llvm::StringRef, 0> rpath;
+  llvm::StringRef dynamicLinker;
+  llvm::StringSet<> dynamicList;
   llvm::CachePruningPolicy thinLTOCachePolicy;
   std::optional<std::vector<std::string>> features;
   std::optional<std::vector<std::string>> extraFeatures;
@@ -169,7 +174,7 @@ struct Ctx {
     // __tls_base
     // Global that holds the address of the base of the current thread's
     // TLS block.
-    DefinedGlobal *tlsBase;
+    GlobalSymbol *tlsBase;
 
     // __tls_size
     // Symbol whose value is the size of the TLS block.
@@ -244,6 +249,12 @@ struct Ctx {
     // __dso_handle
     // Symbol used in calls to __cxa_atexit to determine current DLL
     DefinedData *dsoHandle;
+
+    // _DYNAMIC/__ehdr_start
+    // Symbols marking the dynamic section and the ELF header that is in the
+    // data. Used in output for Linux.
+    DefinedData *dynamic;
+    DefinedData *ehdrStart;
 
     // __table_base
     // Used in PIC code for offset of indirect function table

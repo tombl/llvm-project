@@ -129,11 +129,14 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   const char *Linker = Args.MakeArgString(getLinkerPath(Args));
   ArgStringList CmdArgs;
 
+  const bool LinuxABI = usesLinuxABI(ToolChain.getTriple());
+
+  // The linker knows what Linux needs.
   CmdArgs.push_back("-m");
   if (ToolChain.getTriple().isArch64Bit())
-    CmdArgs.push_back("wasm64");
+    CmdArgs.push_back(LinuxABI ? "wasm64linux" : "wasm64");
   else
-    CmdArgs.push_back("wasm32");
+    CmdArgs.push_back(LinuxABI ? "wasm32linux" : "wasm32");
 
   if (Args.hasArg(options::OPT_s))
     CmdArgs.push_back("--strip-all");
@@ -152,7 +155,6 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
 
   ToolChain.AddFilePathLibArgs(Args, CmdArgs);
 
-  const bool LinuxABI = usesLinuxABI(ToolChain.getTriple());
   // Like other Linux drivers, clang -r combines objects without adding a
   // runtime. Forwarding -Wl,-r leaves library selection to the driver, so
   // a caller can collect the static archive closure in a partial link.
@@ -162,8 +164,15 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   const char *Crt1;
   const char *Entry = nullptr;
 
+  const bool LinuxShared = LinuxABI && Args.hasArg(options::OPT_shared);
+  // Programs are static unless they ask not to be.
+  const bool LinuxPIE =
+      LinuxABI && !LinuxShared && !NoRuntime &&
+      !Args.hasArg(options::OPT_static, options::OPT_static_pie) &&
+      Args.hasFlag(options::OPT_pie, options::OPT_no_pie, false);
+
   if (LinuxABI) {
-    Crt1 = "crt1.o";
+    Crt1 = LinuxPIE ? "Scrt1.o" : "crt1.o";
   } else {
     // When -shared is specified, use the reactor exec model unless
     // specified otherwise.
@@ -198,7 +207,7 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
     }
   }
 
-  if (!NoRuntime &&
+  if (!NoRuntime && !LinuxShared &&
       !Args.hasArg(options::OPT_nostdlib, options::OPT_nostartfiles))
     CmdArgs.push_back(Args.MakeArgString(ToolChain.GetFilePath(Crt1)));
   if (Entry) {
@@ -208,6 +217,15 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
 
   if (Args.hasArg(options::OPT_shared))
     CmdArgs.push_back(Args.MakeArgString("-shared"));
+  if (LinuxPIE) {
+    CmdArgs.push_back("-pie");
+    if (Args.hasArg(options::OPT_rdynamic))
+      CmdArgs.push_back("--export-dynamic");
+    CmdArgs.push_back("-dynamic-linker");
+    CmdArgs.push_back(
+        Args.MakeArgString(ToolChain.getDriver().DyldPrefix + "/lib/ld-musl-" +
+                           ToolChain.getTriple().getArchName() + ".so.1"));
+  }
 
   ArgStringList LinkerInputs;
   AddLinkerInputs(ToolChain, Inputs, Args, LinkerInputs, JA);
@@ -217,19 +235,13 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   const bool Relocatable =
       LinuxABI &&
       (HasInput("-r") || HasInput("-relocatable") || HasInput("--relocatable"));
-  const bool LinuxExecutable = LinuxABI && !Relocatable &&
-                               !Args.hasArg(options::OPT_shared) &&
-                               !HasInput("-shared") && !HasInput("--shared") &&
-                               !HasInput("-pie") && !HasInput("--pie");
-  if (LinuxExecutable) {
-    // Linux supplies the process memory and each thread's function table.
-    // Slots 1 and 2 are SIG_IGN and SIG_HOLD.
-    // Emit defaults before user inputs so that explicit options win.
-    CmdArgs.push_back("--import-memory");
-    CmdArgs.push_back("--shared-memory");
-    if (!HasInput("--export-table"))
-      CmdArgs.push_back("--import-table");
-    CmdArgs.push_back("--table-base=3");
+  const bool LinuxStatic = LinuxABI && !Relocatable && !LinuxPIE &&
+                           !LinuxShared && !HasInput("-shared") &&
+                           !HasInput("--shared") && !HasInput("-pie") &&
+                           !HasInput("--pie");
+  if (LinuxStatic) {
+    // Emit defaults before user inputs so that explicit options win. The memory
+    // and the main stack of a dynamic program are its loader's.
     if (!HasInput("--no-growable-memory"))
       CmdArgs.push_back(
           Args.MakeArgString("--max-memory=" + Twine(LinuxMaxMemory)));
@@ -242,7 +254,7 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   if (WantsCooperativeMultithreading(ToolChain.getTriple(), Args))
     CmdArgs.push_back("--cooperative-threading");
 
-  if (!LinuxExecutable && !Relocatable &&
+  if (!LinuxABI &&
       WantsSharedMemory(ToolChain.getTriple(), Args))
     CmdArgs.push_back("--shared-memory");
 
@@ -267,7 +279,10 @@ void wasm::Linker::ConstructJob(Compilation &C, const JobAction &JA,
   // Don't use wasm-opt by default on `wasip2` as it doesn't have support for
   // components at this time. Retain the historical default otherwise, though,
   // of running `wasm-opt` by default.
-  bool WasmOptDefault = !TargetBuildsComponents(ToolChain.getTriple());
+  // Nor on a shared library or a dynamic program for Linux: like an ELF file, it
+  // holds offsets of its own parts, which wasm-opt would move.
+  bool WasmOptDefault = !TargetBuildsComponents(ToolChain.getTriple()) &&
+                        !LinuxShared && !LinuxPIE;
   bool RunWasmOpt = Args.hasFlag(options::OPT_wasm_opt,
                                  options::OPT_no_wasm_opt, WasmOptDefault);
 

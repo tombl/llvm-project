@@ -8,6 +8,8 @@
 
 #include "InputChunks.h"
 #include "Config.h"
+#include "InputFiles.h"
+#include "LinuxDynamic.h"
 #include "OutputSegment.h"
 #include "WriterUtils.h"
 #include "lld/Common/ErrorHandler.h"
@@ -101,6 +103,19 @@ void InputChunk::writeTo(uint8_t *buf) const {
   relocate(buf + outSecOff);
 }
 
+// True if a stub gives what the compiler expects in a global. See
+// LinuxDynamic.h.
+static bool callsAddressStub(const WasmRelocation &rel, const ObjFile *file) {
+  return rel.Type == R_WASM_GLOBAL_INDEX_LEB &&
+         getAddressStub(file->getSymbol(rel));
+}
+
+static void callInsteadOfGlobalGet(uint8_t *index) {
+  if (index[-1] != WASM_OPCODE_GLOBAL_GET)
+    fatal("relocation of an address by an instruction other than global.get");
+  index[-1] = WASM_OPCODE_CALL;
+}
+
 void InputChunk::relocate(uint8_t *buf) const {
   if (relocations.empty())
     return;
@@ -121,6 +136,8 @@ void InputChunk::relocate(uint8_t *buf) const {
     // relocation type below.  Most likely we must error out here
     // if its not with range.
     uint64_t value = file->calcNewValue(rel, tombstone, this);
+    if (callsAddressStub(rel, file))
+      callInsteadOfGlobalGet(loc);
 
     switch (rel.Type) {
     case R_WASM_TYPE_INDEX_LEB:
@@ -378,6 +395,8 @@ void InputFunction::writeCompressed(uint8_t *buf) const {
     LLVM_DEBUG(dbgs() << "  write chunk: " << chunkSize << "\n");
     memcpy(buf, lastRelocEnd, chunkSize);
     buf += chunkSize;
+    if (callsAddressStub(rel, file))
+      callInsteadOfGlobalGet(buf);
     buf += writeCompressedReloc(buf, rel,
                                 file->calcNewValue(rel, tombstone, this));
     lastRelocEnd = secStart + rel.Offset + getRelocWidthPadded(rel);

@@ -7,6 +7,7 @@ add_lld_library(lldWasm
   InputChunks.cpp
   InputFiles.cpp
   LTO.cpp
+  LinuxDynamic.cpp
   MapFile.cpp
   MarkLive.cpp
   OutputSections.cpp

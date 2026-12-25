@@ -14,6 +14,7 @@
 
 #include "InputChunks.h"
 #include "InputElement.h"
+#include "LinuxDynamic.h"
 #include "OutputSegment.h"
 #include "SymbolTable.h"
 #include "llvm/BinaryFormat/Wasm.h"
@@ -65,6 +66,8 @@ void writeGetTLSBase(const Ctx &ctx, raw_ostream &os) {
 } // namespace
 
 bool DylinkSection::isNeeded() const {
+  if (ctx.arg.linuxOutput)
+    return false;
   return ctx.isPic ||
          ctx.arg.unresolvedSymbols == UnresolvedPolicy::ImportDynamic ||
          !ctx.sharedFiles.empty();
@@ -658,7 +661,12 @@ void ElemSection::writeBody() {
   for (const FunctionSymbol *sym : indirectFunctions) {
     assert(sym->getTableIndex() == tableIndex);
     (void)tableIndex;
-    writeUleb128(os, sym->getFunctionIndex(), "function index");
+    // Calls to a weak function may go through a stub. Its address may not.
+    auto *def = dyn_cast<DefinedFunction>(sym);
+    writeUleb128(os,
+                 def && isLinuxDynamic() ? def->getExportedFunctionIndex()
+                                         : sym->getFunctionIndex(),
+                 "function index");
     ++tableIndex;
   }
 }
